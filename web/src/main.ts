@@ -853,7 +853,7 @@ const storyEl = $("story");
 const STEPS: Step[] = [
   {
     title: "relatedb/relate, as one living graph",
-    text: "RepoCortex parsed every file, symbol, call and commit of <b>relatedb/relate</b> into a single 24 MB Relate file: <b>46k nodes, 155k edges</b> from 1,479 commits. What you see is its riskiest slice, running <b>inside your browser</b> on Relate WebAssembly. Every panel is a real Cypher query.",
+    text: "RepoCortex parsed every file, symbol, call and commit of <b>relatedb/relate</b> into a single 24 MB Relate file: <b>46k nodes, 159k edges</b> from 1,479 commits. What you see is its riskiest slice, running <b>inside your browser</b> on Relate WebAssembly. Every panel is a real Cypher query.",
     ms: 8000,
     run: () => { setPreset(null); believedAt = null; highlight = null; highlightEdges = null; pulse = new Set(); focusOn(null, 40); },
   },
@@ -875,7 +875,7 @@ const STEPS: Step[] = [
     ms: 9500,
     run: () => {
       setPreset(null);
-      const r = runInEditor(TRAP_QUERY, "🪤 Hidden traps around plan_node/mod.rs", "Co-change edges with <b>no IMPORTS and no CALLS</b> behind them (checked on the full 155k-edge graph and stored on the edge as <code>r.hidden</code>), joined to active agent lessons on the far side.", ["cochange", "applies"], { target: BLAST_TARGET });
+      const r = runInEditor(TRAP_QUERY, "🪤 Hidden traps around plan_node/mod.rs", "Co-change edges with <b>no IMPORTS and no CALLS</b> behind them (checked on the full 159k-edge graph and stored on the edge as <code>r.hidden</code>), joined to active agent lessons on the far side.", ["cochange", "applies"], { target: BLAST_TARGET });
       if (!r.error) {
         highlight?.add(BLAST_TARGET);
         const t = byId.get(BLAST_TARGET)!;
