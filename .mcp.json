@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "repocortex": {
+      "command": "./target/release/repocortex",
+      "args": ["mcp", "--db", "./data/relate-repo.rl"]
+    },
+    "relate-readonly": {
+      "command": "relate",
+      "args": ["serve", "--mcp", "stdio", "--database", "./data/relate-repo.rl", "--read-only"]
+    }
+  }
+}

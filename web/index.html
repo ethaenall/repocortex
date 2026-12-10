@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>RepoCortex · relatedb/relate in your browser</title>
+    <meta name="description" content="Codebase topology + bi-temporal agent memory of relatedb/relate, queried live with Cypher in Relate WebAssembly." />
+    <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><circle cx='16' cy='16' r='13' fill='%2300d1b2'/><circle cx='16' cy='16' r='5' fill='%230b0f14'/></svg>" />
+  </head>
+  <body>
+    <header class="top">
+      <div class="brand">
+        <span class="logo" aria-hidden="true"></span>
+        <div>
+          <h1>RepoCortex</h1>
+          <p class="tag">relatedb/relate · codebase topology + bi-temporal agent memory · live Cypher in <code>@relate/relate-wasm</code></p>
+        </div>
+      </div>
+      <div id="boot" class="boot">booting Relate WASM…</div>
+    </header>
+
+    <main class="layout">
+      <aside class="panel left">
+        <section>
+          <h2>Presets <span class="hint">real Cypher, executed in WASM</span></h2>
+          <div class="presets">
+            <button data-preset="blast">💥 Blast Radius (Core Engine)</button>
+            <button data-preset="traps">🪤 Hidden Co-Change Traps</button>
+            <button data-preset="hotspots">🔥 Risk Hotspots</button>
+            <button data-preset="lessons">🧠 Bi-Temporal Agent Lessons</button>
+          </div>
+        </section>
+
+        <section>
+          <h2>Time travel <span class="hint">what did agents believe on…</span></h2>
+          <input id="asof" type="range" min="0" max="40" value="40" />
+          <div class="asof-row"><span id="asof-label"></span><span id="asof-count" class="pill"></span></div>
+        </section>
+
+        <section>
+          <h2>Semantic recall <span class="hint">browser embedder → SEARCH … VECTOR INDEX</span></h2>
+          <form id="recall-form" class="row">
+            <input id="recall" type="text" value="is it safe to delete WAL files to save space?" spellcheck="false" />
+            <button type="submit">Recall</button>
+          </form>
+        </section>
+
+        <section class="editor">
+          <h2>Cypher <span class="hint">⌘/Ctrl + Enter to run</span></h2>
+          <textarea id="cypher" spellcheck="false"></textarea>
+          <div class="row">
+            <button id="run" class="primary">Run in WASM</button>
+            <span id="timing" class="timing"></span>
+          </div>
+        </section>
+      </aside>
+
+      <section class="stage">
+        <canvas id="graph"></canvas>
+        <div class="legend">
+          <span><i class="dot file"></i>File (size = risk)</span>
+          <span><i class="line imports"></i>IMPORTS</span>
+          <span><i class="line cochange"></i>CO_CHANGED_WITH</span>
+          <span><i class="dia active"></i>active Lesson</span>
+          <span><i class="dia closed"></i>superseded</span>
+          <span><i class="line supersedes"></i>SUPERSEDES</span>
+        </div>
+        <div id="tooltip" class="tooltip" hidden></div>
+        <div id="stats" class="stats"></div>
+      </section>
+
+      <aside class="panel right">
+        <h2 id="result-title">Results</h2>
+        <div id="explain" class="explain"></div>
+        <div id="results" class="results"></div>
+      </aside>
+    </main>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

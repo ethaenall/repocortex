@@ -1,0 +1,36 @@
+[package]
+name = "repocortex"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.99"
+description = "Codebase topology + bi-temporal multi-agent memory, embedded in a single Relate .rl file"
+license = "Apache-2.0"
+
+[lib]
+name = "repocortex"
+path = "src/lib.rs"
+
+[[bin]]
+name = "repocortex"
+path = "src/main.rs"
+
+[dependencies]
+relate = "1.6.0"
+anyhow = "1"
+clap = { version = "4", features = ["derive"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+syn = { version = "2", features = ["full", "visit", "parsing", "extra-traits"] }
+proc-macro2 = { version = "1", features = ["span-locations"] }
+regex = "1"
+walkdir = "2"
+
+[dev-dependencies]
+tempfile = "3"
+
+[profile.release]
+opt-level = 3
+debug = false
+
+[profile.test]
+opt-level = 2
