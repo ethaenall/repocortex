@@ -384,7 +384,8 @@ function focusOn(ids: Iterable<string> | null, pad = 70) {
   let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
   for (const n of list) { x0 = Math.min(x0, n.x - n.r); y0 = Math.min(y0, n.y - n.r); x1 = Math.max(x1, n.x + n.r); y1 = Math.max(y1, n.y + n.r); }
   const w = canvas.clientWidth, h = canvas.clientHeight;
-  const bottom = document.getElementById("story")?.hidden === false ? 200 : 40; // keep clear of the caption card
+  const card = document.getElementById("story");
+  const bottom = card && !card.hidden ? card.offsetHeight + 60 : 40; // keep clear of the caption card
   const k = Math.min(2.6, Math.max(0.3, Math.min((w - 2 * pad) / Math.max(x1 - x0, 1), (h - 2 * pad - bottom) / Math.max(y1 - y0, 1))));
   viewTarget = { k, x: -((x0 + x1) / 2) * k, y: -((y0 + y1) / 2) * k - bottom / 2 };
 }

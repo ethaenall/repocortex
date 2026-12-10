@@ -135,3 +135,8 @@ button.play.glow { animation: glow 2s ease-in-out infinite; }
   .panel.left, .panel.right { border: none; }
 }
 .stage:has(.story:not([hidden])) .legend { display: none; }
+@media (max-height: 780px) {
+  .story { bottom: 12px; padding: 10px 14px 8px; }
+  .story h3 { font-size: 15px; margin: 2px 0; }
+  .story p { font-size: 12.5px; margin-bottom: 6px; }
+}
