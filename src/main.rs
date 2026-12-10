@@ -50,7 +50,7 @@ enum Cmd {
     },
     /// Run one of the core queries
     Query {
-        #[arg(long, default_value = DEFAULT_DB, global = true)]
+        #[arg(long, default_value_t = default_db(), global = true)]
         db: String,
         /// Print the raw JSON result instead of the human-readable view
         #[arg(long, global = true)]
@@ -60,7 +60,7 @@ enum Cmd {
     },
     /// Serve the MCP tools over stdio (JSON-RPC 2.0)
     Mcp {
-        #[arg(long, default_value = DEFAULT_DB)]
+        #[arg(long, default_value_t = default_db())]
         db: String,
     },
     /// Concurrent multi-agent transactional write benchmark
@@ -76,7 +76,7 @@ enum Cmd {
     },
     /// Export the architectural core subgraph for the WASM explorer
     ExportWeb {
-        #[arg(long, default_value = DEFAULT_DB)]
+        #[arg(long, default_value_t = default_db())]
         db: String,
         #[arg(long, default_value = "web/public/relate-repo.seed.json")]
         out: PathBuf,
@@ -88,12 +88,12 @@ enum Cmd {
     /// Claude Code PreToolUse hook: reads the hook JSON on stdin and, before an
     /// Edit/Write, injects blast radius, hidden traps and agent warnings as context
     Hook {
-        #[arg(long, default_value = DEFAULT_DB)]
+        #[arg(long, default_value_t = default_db())]
         db: String,
     },
     /// A guided tour of every capability against the store (read-only)
     Demo {
-        #[arg(long, default_value = DEFAULT_DB)]
+        #[arg(long, default_value_t = default_db())]
         db: String,
     },
 }
@@ -115,6 +115,12 @@ enum Query {
         file: Option<String>,
         #[arg(long, default_value_t = 5)]
         limit: usize,
+        /// Bi-temporal: what agents believed at this ISO date/datetime
+        #[arg(long)]
+        as_of: Option<String>,
+        /// Minimum vector score on Relate's (1+cos)/2 scale
+        #[arg(long)]
+        min_score: Option<f64>,
     },
     /// Record a lesson (bi-temporal supersession of the same slot)
     Record {
@@ -138,7 +144,12 @@ enum Query {
         limit: usize,
     },
     /// Full SUPERSEDES chain for a file
-    History { file: String },
+    History {
+        file: String,
+        /// Bi-temporal: only versions recorded by this ISO date/datetime
+        #[arg(long)]
+        as_of: Option<String>,
+    },
     /// Commits explaining a CO_CHANGED_WITH edge
     WhyCoupled { a: String, b: String },
     /// Commits + agent episodes on a file
@@ -178,6 +189,24 @@ enum Query {
         #[arg(long, default_value_t = 0)]
         skip: usize,
     },
+}
+
+/// The store to read when --db is not given: the nearest `.repocortex/cortex.rl`
+/// (written by `repocortex init`) from the working directory up to the
+/// filesystem root, else the committed demo store.
+fn default_db() -> String {
+    if let Ok(mut dir) = std::env::current_dir() {
+        loop {
+            let cand = dir.join(".repocortex").join("cortex.rl");
+            if cand.exists() {
+                return cand.to_string_lossy().to_string();
+            }
+            if !dir.pop() {
+                break;
+            }
+        }
+    }
+    DEFAULT_DB.to_string()
 }
 
 fn print(v: &Json) {
@@ -221,7 +250,7 @@ fn main() -> Result<()> {
             let out = match q {
                 Query::Stats => db::stats(&mut c)?,
                 Query::BlastRadius { file, depth } => queries::blast_radius(&mut c, &file, depth)?,
-                Query::Recall { text, file, limit } => queries::recall_lessons(&mut c, &text, file.as_deref(), limit)?,
+                Query::Recall { text, file, limit, as_of, min_score } => queries::recall_lessons_as_of(&mut c, &text, file.as_deref(), limit, as_of.as_deref(), min_score)?,
                 Query::Record { agent, file, slot, error_type, severity, symbol, summary } => {
                     let input = memory::LessonInput {
                         agent_id: agent, file_path: file, slot, error_type, severity, summary,
@@ -230,7 +259,7 @@ fn main() -> Result<()> {
                     serde_json::to_value(memory::record_lesson(&mut c, &input)?)?
                 }
                 Query::Hotspots { limit } => queries::risk_hotspots(&mut c, limit)?,
-                Query::History { file } => queries::lesson_history(&mut c, &file)?,
+                Query::History { file, as_of } => queries::lesson_history_as_of(&mut c, &file, as_of.as_deref())?,
                 Query::WhyCoupled { a, b } => queries::why_coupled(&mut c, &a, &b)?,
                 Query::Timeline { file, limit } => queries::timeline(&mut c, &file, limit)?,
                 Query::Symbols { text, kind, limit } => queries::search_symbols(&mut c, &text, kind.as_deref(), limit)?,
@@ -301,8 +330,9 @@ fn demo(path: &str) -> Result<()> {
     h(2, "Where will it hurt? (git churn × fan-in × agent lessons)");
     let hot = queries::risk_hotspots(&mut c, 8)?;
     println!("{}", render::render("hotspots", &hot));
-    let top = hot["hotspots"][0]["file"].as_str().unwrap_or("").to_string();
-    h(3, "Before an agent edits the #1 hotspot: blast radius");
+    // the code that produces every EXPLAIN/PROFILE plan: its decoders live in another crate
+    let top = "relate/relate/src/plan_node/mod.rs".to_string();
+    h(3, "Before an agent edits the query-plan producer: blast radius");
     println!("{}", render::render("blast", &queries::blast_radius(&mut c, &top, 2)?));
     h(4, "Recall what other agents learned (vector search + graph proximity)");
     println!("{}", render::render("recall", &queries::recall_lessons(&mut c, "is it safe to delete WAL files to save disk space?", None, 3)?));

@@ -9,7 +9,6 @@
 use std::sync::OnceLock;
 
 use regex::Regex;
-use syn::spanned::Spanned;
 use syn::visit::{self, Visit};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -41,6 +40,12 @@ pub enum ImportRef {
     Go(String),
     /// Java import (`a.b.C`, `a.b.*`, static `a.b.C.member`)
     Java(String),
+    /// A fully qualified Rust path used inline without a `use`
+    /// (`krate::m::f()`, `crate::a::T`, `super::x::Y` in expressions, types
+    /// or macro bodies). Resolved like a `use`, but only when its first
+    /// segment names a crate or module, so `Type::new()` / `Enum::A` are
+    /// dropped.
+    RustPath(Vec<String>),
 }
 
 /// A Rust `pub use` (any non-private visibility): the item path, the name it
@@ -70,6 +75,11 @@ pub struct ParsedFile {
     /// Rust `pub use` re-exports (used to follow `use krate::{Item}` to the
     /// file that actually defines `Item`).
     pub reexports: Vec<ReExport>,
+    /// Private module-level `use` bindings: invisible to other crates but
+    /// visible to descendant modules (`use super::{Name}` where the parent
+    /// only does `use field::Name;`), so the re-export follower uses them
+    /// after `reexports`.
+    pub uses: Vec<ReExport>,
     /// Module-level item names that are not graph symbols (Rust `const`,
     /// `static`, `type`, `union`, `macro_rules!`): consulted only when
     /// resolving re-exports.
@@ -165,6 +175,13 @@ struct RustVisitor<'a> {
     out: ParsedFile,
     current: Option<usize>,
     impl_stack: Vec<Option<String>>,
+    /// distinct qualified paths seen in expressions / types / macro bodies
+    paths: std::collections::BTreeSet<Vec<String>>,
+    /// names bound by `use` (last segment or `as` alias) → full use path,
+    /// so `use krate::m; m::f()` expands to `krate::m::f`
+    use_bindings: std::collections::HashMap<String, Vec<String>>,
+    /// inside a `#[cfg(test)]` fn / impl: inline paths there are test-only
+    in_test: bool,
 }
 
 impl<'a> RustVisitor<'a> {
@@ -283,7 +300,10 @@ fn flatten_use(tree: &syn::UseTree, prefix: &mut Vec<String>, out: &mut Vec<Vec<
 impl<'a, 'ast> Visit<'ast> for RustVisitor<'a> {
     fn visit_item_fn(&mut self, i: &'ast syn::ItemFn) {
         let idx = self.push(i.sig.ident.to_string(), "fn", i.sig.ident.span(), &i.attrs, None);
+        let was = self.in_test;
+        self.in_test |= is_cfg_test(&i.attrs);
         self.with_current(idx, |v| visit::visit_item_fn(v, i));
+        self.in_test = was;
     }
 
     fn visit_item_struct(&mut self, i: &'ast syn::ItemStruct) {
@@ -311,7 +331,10 @@ impl<'a, 'ast> Visit<'ast> for RustVisitor<'a> {
 
     fn visit_item_impl(&mut self, i: &'ast syn::ItemImpl) {
         self.impl_stack.push(type_name(&i.self_ty));
+        let was = self.in_test;
+        self.in_test |= is_cfg_test(&i.attrs);
         visit::visit_item_impl(self, i);
+        self.in_test = was;
         self.impl_stack.pop();
     }
 
@@ -323,6 +346,10 @@ impl<'a, 'ast> Visit<'ast> for RustVisitor<'a> {
 
     fn visit_item_mod(&mut self, i: &'ast syn::ItemMod) {
         let cfg_test = is_cfg_test(&i.attrs);
+        if i.content.is_some() && !cfg_test {
+            // inline `mod name { .. }`: `use this::name::X` stops here
+            self.item(&i.ident);
+        }
         if i.content.is_none() {
             let path = path_attr(&i.attrs);
             let name = i.ident.to_string();
@@ -346,8 +373,19 @@ impl<'a, 'ast> Visit<'ast> for RustVisitor<'a> {
                 self.out.imports.push(ImportRef::RustUse(p));
             }
         }
-        if !matches!(i.vis, syn::Visibility::Inherited) && self.at_module_level() {
-            flatten_reexport(&i.tree, &mut Vec::new(), &mut self.out.reexports);
+        let mut bound = Vec::new();
+        flatten_reexport(&i.tree, &mut Vec::new(), &mut bound);
+        for b in bound.iter().filter(|b| !b.glob) {
+            if let Some(name) = b.alias.clone().or_else(|| b.path.last().cloned()) {
+                self.use_bindings.entry(name).or_insert_with(|| b.path.clone());
+            }
+        }
+        if self.at_module_level() {
+            if matches!(i.vis, syn::Visibility::Inherited) {
+                self.out.uses.extend(bound);
+            } else {
+                self.out.reexports.extend(bound);
+            }
         }
     }
 
@@ -399,11 +437,87 @@ impl<'a, 'ast> Visit<'ast> for RustVisitor<'a> {
     fn visit_macro(&mut self, m: &'ast syn::Macro) {
         // Calls inside common expression macros (format!, assert!, vec!...)
         // are invisible to syn; recover `ident(` tokens heuristically.
+        let toks: Vec<proc_macro2::TokenTree> = m.tokens.clone().into_iter().collect();
         if let Some(caller) = self.current {
-            let toks: Vec<proc_macro2::TokenTree> = m.tokens.clone().into_iter().collect();
             collect_macro_calls(&toks, caller, &mut self.out.calls);
         }
-        let _ = m.span();
+        self.visit_path(&m.path);
+        if !self.in_test {
+            collect_macro_paths(&toks, &mut self.paths);
+        }
+    }
+
+    fn visit_path(&mut self, p: &'ast syn::Path) {
+        if p.segments.len() >= 2 && !self.in_test {
+            let segs: Vec<String> = p.segments.iter().map(|s| s.ident.to_string()).collect();
+            if is_module_like(&segs[0]) {
+                self.paths.insert(segs);
+            }
+        }
+        visit::visit_path(self, p);
+    }
+}
+
+/// First segment of a qualified path that may name a crate or module:
+/// `crate`/`self`/`super` or a lower-case identifier (types, enums and
+/// `Self` are CamelCase and never resolve to files).
+fn is_module_like(first: &str) -> bool {
+    matches!(first, "crate" | "self" | "super")
+        || first.starts_with(|c: char| c.is_ascii_lowercase() || c == '_') && !matches!(first, "std" | "core" | "alloc")
+}
+
+/// Prefix inline paths whose head is a `use`-bound name with that `use`'s
+/// path (`use relate_model::wire; wire::plan_keys::X` →
+/// `relate_model::wire::plan_keys::X`).
+fn expand_paths(
+    paths: std::collections::BTreeSet<Vec<String>>,
+    bindings: &std::collections::HashMap<String, Vec<String>>,
+) -> std::collections::BTreeSet<Vec<String>> {
+    paths
+        .into_iter()
+        .map(|p| match bindings.get(&p[0]) {
+            Some(full) if !matches!(p[0].as_str(), "crate" | "self" | "super") => {
+                let mut v = full.clone();
+                v.extend(p[1..].iter().cloned());
+                v
+            }
+            _ => p,
+        })
+        .collect()
+}
+
+/// `a :: b :: c` token runs inside macro bodies (`format!("{}", m::X)`,
+/// `assert_eq!(krate::f(), ..)`).
+fn collect_macro_paths(toks: &[proc_macro2::TokenTree], out: &mut std::collections::BTreeSet<Vec<String>>) {
+    use proc_macro2::TokenTree;
+    let mut i = 0;
+    while i < toks.len() {
+        if let TokenTree::Group(g) = &toks[i] {
+            let inner: Vec<TokenTree> = g.stream().into_iter().collect();
+            collect_macro_paths(&inner, out);
+            i += 1;
+            continue;
+        }
+        let TokenTree::Ident(id) = &toks[i] else {
+            i += 1;
+            continue;
+        };
+        // a path does not start right after `::`, `.` (field/method) or `$`
+        let preceded = i > 0 && matches!(&toks[i - 1], TokenTree::Punct(p) if matches!(p.as_char(), ':' | '.' | '$'));
+        let mut segs = vec![id.to_string()];
+        let mut j = i + 1;
+        while let (Some(TokenTree::Punct(a)), Some(TokenTree::Punct(b)), Some(TokenTree::Ident(n))) = (toks.get(j), toks.get(j + 1), toks.get(j + 2)) {
+            if a.as_char() == ':' && b.as_char() == ':' {
+                segs.push(n.to_string());
+                j += 3;
+            } else {
+                break;
+            }
+        }
+        if !preceded && segs.len() >= 2 && is_module_like(&segs[0]) {
+            out.insert(segs);
+        }
+        i = j;
     }
 }
 
@@ -441,9 +555,14 @@ fn parse_rust(src: &str) -> Option<ParsedFile> {
         out: ParsedFile { parser: "syn", ..Default::default() },
         current: None,
         impl_stack: Vec::new(),
+        paths: Default::default(),
+        use_bindings: Default::default(),
+        in_test: false,
     };
     v.visit_file(&file);
-    Some(v.out)
+    let mut out = v.out;
+    out.imports.extend(expand_paths(v.paths, &v.use_bindings).into_iter().map(ImportRef::RustPath));
+    Some(out)
 }
 
 fn re(cell: &'static OnceLock<Regex>, pat: &str) -> &'static Regex {
@@ -511,9 +630,8 @@ fn parse_rust_regex(src: &str) -> ParsedFile {
                     let mut paths = Vec::new();
                     flatten_use(&item.tree, &mut Vec::new(), &mut paths);
                     out.imports.extend(paths.into_iter().filter(|p| !p.is_empty()).map(ImportRef::RustUse));
-                    if !matches!(item.vis, syn::Visibility::Inherited) {
-                        flatten_reexport(&item.tree, &mut Vec::new(), &mut out.reexports);
-                    }
+                    let dst = if matches!(item.vis, syn::Visibility::Inherited) { &mut out.uses } else { &mut out.reexports };
+                    flatten_reexport(&item.tree, &mut Vec::new(), dst);
                 }
                 Err(_) => {
                     if let Some(c) = use_re.captures(l) {
@@ -541,6 +659,34 @@ fn parse_rust_regex(src: &str) -> ParsedFile {
         pending_test = false;
     }
     regex_calls(&lines, &mut out, &[], false);
+    // inline qualified paths (`krate::m::f()`), skipping comments and `use` lines
+    static QPATH: OnceLock<Regex> = OnceLock::new();
+    let qpath = re(&QPATH, r"[A-Za-z_][A-Za-z0-9_]*(?:::[A-Za-z_][A-Za-z0-9_]*)+");
+    let mut paths = std::collections::BTreeSet::new();
+    for l in &lines {
+        let code = l.split("//").next().unwrap_or("");
+        if use_re.is_match(code) {
+            continue;
+        }
+        for m in qpath.find_iter(code) {
+            if code[..m.start()].ends_with(':') {
+                continue;
+            }
+            let segs: Vec<String> = m.as_str().split("::").map(String::from).collect();
+            if is_module_like(&segs[0]) {
+                paths.insert(segs);
+            }
+        }
+    }
+    let bindings: std::collections::HashMap<String, Vec<String>> = out
+        .imports
+        .iter()
+        .filter_map(|i| match i {
+            ImportRef::RustUse(p) => Some((p.last()?.clone(), p.clone())),
+            _ => None,
+        })
+        .collect();
+    out.imports.extend(expand_paths(paths, &bindings).into_iter().map(ImportRef::RustPath));
     out
 }
 
@@ -1054,6 +1200,37 @@ macro_rules! m { () => {} }
         assert!(r.imports.contains(&ImportRef::RustModAt { name: "helpers".into(), path: None, cfg_test: true }));
         assert!(r.imports.contains(&ImportRef::RustUse(vec!["walk".into(), "Walker".into()])));
         assert!(r.items.contains(&"LIMIT".to_string()));
+    }
+
+    #[test]
+    fn rust_inline_qualified_paths() {
+        let src = r#"
+use relate_model::wire;
+mod inner { pub fn x() {} }
+pub struct S { k: relate_model::wire::MemoKinds }
+pub fn f() -> String {
+    let _ = wire::plan_keys::ARGS;
+    let _ = Value::Null;
+    let _ = std::mem::take(&mut String::new());
+    crate::a::b();
+    format!("{}", super::keys::ROWS)
+}
+#[cfg(test)]
+fn t() { other::hidden(); }
+"#;
+        let p = parse("a.rs", src);
+        let paths: Vec<&Vec<String>> = p.imports.iter().filter_map(|i| match i { ImportRef::RustPath(v) => Some(v), _ => None }).collect();
+        let has = |s: &str| paths.iter().any(|v| v.join("::") == s);
+        assert!(has("relate_model::wire::MemoKinds"), "{paths:?}");
+        assert!(has("relate_model::wire::plan_keys::ARGS"), "use-bound prefix is expanded: {paths:?}");
+        assert!(has("crate::a::b"));
+        assert!(has("super::keys::ROWS"), "macro body path: {paths:?}");
+        assert!(!paths.iter().any(|v| v[0] == "Value" || v[0] == "std" || v[0] == "String" || v[0] == "other"), "{paths:?}");
+        assert!(p.items.contains(&"inner".to_string()), "inline mod is a module-level item");
+
+        let r = parse("a.rs", &format!("{src}\nfn oops( {{\n"));
+        assert_eq!(r.parser, "regex");
+        assert!(r.imports.contains(&ImportRef::RustPath(vec!["relate_model".into(), "wire".into(), "plan_keys".into(), "ARGS".into()])));
     }
 
     #[test]

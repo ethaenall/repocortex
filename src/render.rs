@@ -333,7 +333,7 @@ pub fn render(kind: &str, v: &Json) -> String {
             o += &format!("{} {} commits · {} leave-one-out trials · top-{}\n", s.bold("🎯 Backtest: \"which file did I forget?\""), st(&v["test_commits"]), st(&v["trials"]), st(&v["k"]));
             o += &s.dim(&format!("  {}\n\n", st(&v["method"])));
             let bar = |p: f64| "█".repeat((p / 2.5).round() as usize);
-            for (name, key) in [("import graph only", "imports_only"), ("git co-change only", "cochange_only"), ("RepoCortex (both)", "repocortex")] {
+            for (name, key) in [("same directory", "same_directory"), ("import graph only", "imports_only"), ("git co-change only", "cochange_only"), ("as shipped in review", "review_rule"), ("RepoCortex (both)", "repocortex")] {
                 let p = r[key].as_f64().unwrap_or(0.0);
                 let line = format!("  {:<20} {:>5.1}%  {}", name, p, bar(p));
                 o += &(if key == "repocortex" { s.green(&s.bold(&line)) } else { line });

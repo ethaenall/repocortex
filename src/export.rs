@@ -35,6 +35,19 @@ pub fn export(conn: &mut Connection, opts: &ExportOptions) -> Result<Json> {
             paths.insert(p.to_string());
         }
     }
+    // ...and the strong co-change partners of those memory files, so the
+    // browser can show the hidden traps the lessons talk about
+    let lesson_files: Vec<relate::Value> = paths.iter().map(s).collect();
+    for r in db::rows(
+        conn,
+        "MATCH (f:File)-[r:CO_CHANGED_WITH]-(o:File) WHERE f.path IN $paths AND r.count >= 5 AND r.confidence >= 0.3 \
+         AND EXISTS { (:Lesson)-[:APPLIES_TO]->(f) } RETURN DISTINCT o.path AS p",
+        params(vec![("paths", list(lesson_files))]),
+    )? {
+        if let Some(p) = r["p"].as_str() {
+            paths.insert(p.to_string());
+        }
+    }
     let plist = || list(paths.iter().map(s).collect());
 
     let files = db::rows(
@@ -71,7 +84,9 @@ pub fn export(conn: &mut Connection, opts: &ExportOptions) -> Result<Json> {
     let cochanges = db::rows(
         conn,
         "MATCH (a:File)-[r:CO_CHANGED_WITH]->(b:File) WHERE a.path IN $paths AND b.path IN $paths \
-         RETURN a.path AS a, b.path AS b, r.count AS count, r.confidence AS confidence ORDER BY a, b",
+         RETURN a.path AS a, b.path AS b, r.count AS count, r.confidence AS confidence, \
+                (NOT (a)-[:IMPORTS]-(b) AND NOT EXISTS { (a)-[:CONTAINS]->(:Symbol)-[:CALLS]-(:Symbol)<-[:CONTAINS]-(b) }) AS hidden \
+         ORDER BY a, b",
         params(vec![("paths", plist())]),
     )?;
     let episodes = db::rows(

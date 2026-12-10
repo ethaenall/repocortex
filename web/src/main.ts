@@ -17,7 +17,7 @@ interface Seed {
   symbols: { id: string; name: string; kind: string; file_path: string; line: number; signature: string; callers: number }[];
   calls: { a: string; b: string }[];
   imports: { a: string; b: string }[];
-  cochanges: { a: string; b: string; count: number; confidence: number }[];
+  cochanges: { a: string; b: string; count: number; confidence: number; hidden: boolean }[];
   episodes: { id: string; agent_id: string; session: string; task: string; recordedAt: string; file: string | null }[];
   lessons: { id: string; slot: string; summary: string; error_type: string; severity: string; validFrom: string; validTo: string | null; recordedAt: string; closedAt: string | null; file: string; episode: string; embedding: number[] }[];
   supersedes: { new: string; old: string }[];
@@ -107,7 +107,7 @@ async function hydrate(): Promise<number> {
       ["UNWIND $rows AS r MATCH (f:File {path: r.file_path}) CREATE (f)-[:CONTAINS]->(:Symbol {id: r.id, name: r.name, kind: r.kind, file_path: r.file_path, line: r.line, signature: r.signature, callers: r.callers})", seed.symbols],
       ["UNWIND $rows AS r MATCH (a:Symbol {id: r.a}) MATCH (b:Symbol {id: r.b}) CREATE (a)-[:CALLS]->(b)", seed.calls],
       ["UNWIND $rows AS r MATCH (a:File {path: r.a}) MATCH (b:File {path: r.b}) CREATE (a)-[:IMPORTS]->(b)", seed.imports],
-      ["UNWIND $rows AS r MATCH (a:File {path: r.a}) MATCH (b:File {path: r.b}) CREATE (a)-[:CO_CHANGED_WITH {count: r.count, confidence: toFloat(r.confidence)}]->(b)", seed.cochanges],
+      ["UNWIND $rows AS r MATCH (a:File {path: r.a}) MATCH (b:File {path: r.b}) CREATE (a)-[:CO_CHANGED_WITH {count: r.count, confidence: toFloat(r.confidence), hidden: r.hidden}]->(b)", seed.cochanges],
       ["UNWIND $rows AS r CREATE (e:Episode {id: r.id, agent_id: r.agent_id, session: r.session, task: r.task, recordedAt: datetime(r.recordedAt)}) WITH e, r MATCH (f:File {path: r.file}) CREATE (e)-[:TOUCHED]->(f)", seed.episodes],
       ["UNWIND $rows AS r MATCH (f:File {path: r.file}) MATCH (e:Episode {id: r.episode}) CREATE (l:Lesson {id: r.id, slot: r.slot, summary: r.summary, error_type: r.error_type, severity: r.severity, file_path: r.file, validFrom: datetime(r.validFrom), validTo: CASE WHEN r.validTo IS NULL THEN null ELSE datetime(r.validTo) END, recordedAt: datetime(r.recordedAt), closedAt: CASE WHEN r.closedAt IS NULL THEN null ELSE datetime(r.closedAt) END, embedding: vector(r.embedding, 256, FLOAT32)}) CREATE (l)-[:APPLIES_TO]->(f) CREATE (l)-[:FROM]->(e)", seed.lessons],
       ["UNWIND $rows AS r MATCH (n:Lesson {id: r.new}) MATCH (o:Lesson {id: r.old}) CREATE (n)-[:SUPERSEDES]->(o)", seed.supersedes],
@@ -123,11 +123,11 @@ async function hydrate(): Promise<number> {
 
 // ------------------------------------------------------------------ presets
 
-const BLAST_TARGET = "relate/relate-executor/src/exec/scope/mod.rs";
+const BLAST_TARGET = "relate/relate/src/plan_node/mod.rs";
 
 const PRESETS: Record<string, { title: string; explain: string; query: string; edges?: GEdge["kind"][] }> = {
   blast: {
-    title: "💥 Blast Radius (Core Engine)",
+    title: "💥 Blast Radius (query-plan producer)",
     explain: `Who breaks if <b>${BLAST_TARGET}</b> changes? Structural (IMPORTS up to 2 hops) ∪ behavioural (CALLS into its symbols) ∪ historical (git CO_CHANGED_WITH) — plus any active agent warnings.`,
     query: `MATCH (t:File {path: '${BLAST_TARGET}'})
 MATCH (d:File)-[:IMPORTS*1..2]->(t) WHERE d <> t
@@ -144,10 +144,9 @@ RETURN o.path AS file, 'co-change' AS via, toString(r.count) + 'x @ ' + toString
     title: "🪤 Hidden Co-Change Traps",
     explain: "Files that git says change <b>together</b> but that have <b>no IMPORTS and no CALLS</b> between them. Static analysis can't see these; agents get burned by them.",
     query: `MATCH (a:File)-[r:CO_CHANGED_WITH]->(b:File)
-WHERE NOT (a)-[:IMPORTS]-(b)
-  AND NOT EXISTS { (a)-[:CONTAINS]->(:Symbol)-[:CALLS]-(:Symbol)<-[:CONTAINS]-(b) }
+WHERE r.hidden
 RETURN a.path AS file, b.path AS coupled_with, r.count AS commits, r.confidence AS confidence
-ORDER BY confidence DESC, commits DESC
+ORDER BY commits DESC, confidence DESC
 LIMIT 15`,
   },
   hotspots: {
@@ -755,7 +754,7 @@ function runPreset(name: string) {
 // ------------------------------------------------------------------ time travel
 
 const asOfInput = $<HTMLInputElement>("asof");
-const DAY0 = Date.UTC(2026, 9, 31); // 2026-10-31
+const DAY0 = Date.UTC(2026, 10, 10); // 2026-11-10, a few days before the first lesson
 
 function updateAsOfLabel() {
   const d = new Date(DAY0 + Number(asOfInput.value) * 86400000);
@@ -780,13 +779,13 @@ ORDER BY slot`;
 
 const REVIEW_QUERY = `MATCH (f:File)-[r:CO_CHANGED_WITH]-(o:File)
 WHERE f.path IN $changed AND NOT o.path IN $changed
-WITH o, sum(r.confidence) AS score, max(r.count) AS together
-WITH o, score, together,
+WITH o, sum(r.confidence) AS score, max(r.count) AS together, collect(r.hidden) AS hs
+WITH o, score, together, all(h IN hs WHERE h) AS hidden,
      COUNT { (o)-[:IMPORTS]-(x:File) WHERE x.path IN $changed }
    + COUNT { (o)-[:CONTAINS]->(:Symbol)-[:CALLS]-(:Symbol)<-[:CONTAINS]-(x:File)
              WHERE x.path IN $changed } AS code_links
 OPTIONAL MATCH (l:Lesson)-[:APPLIES_TO]->(o) WHERE l.closedAt IS NULL
-RETURN CASE WHEN code_links = 0 THEN 'HIDDEN' ELSE 'linked' END AS status,
+RETURN CASE WHEN hidden AND code_links = 0 THEN 'HIDDEN' ELSE 'linked' END AS status,
        o.path AS forgot, l.summary AS agent_warning, l.id AS id
 ORDER BY status, score DESC, forgot LIMIT 15`;
 
@@ -822,8 +821,7 @@ function reviewChange() {
 interface Step { title: string; text: string; ms: number; run: (token: number) => void }
 
 const TRAP_QUERY = `MATCH (t:File {path: $target})-[r:CO_CHANGED_WITH]-(o:File)
-WHERE NOT (t)-[:IMPORTS]-(o)
-  AND NOT EXISTS { (t)-[:CONTAINS]->(:Symbol)-[:CALLS]-(:Symbol)<-[:CONTAINS]-(o) }
+WHERE r.hidden
 OPTIONAL MATCH (l:Lesson)-[:APPLIES_TO]->(o) WHERE l.closedAt IS NULL
 RETURN o.path AS hidden_trap, l.summary AS agent_warning,
        l.id AS id
@@ -855,7 +853,7 @@ const storyEl = $("story");
 const STEPS: Step[] = [
   {
     title: "relatedb/relate, as one living graph",
-    text: "RepoCortex parsed every file, symbol, call and commit of <b>relatedb/relate</b> into a single 22 MB Relate file: <b>44k nodes, 132k edges</b>. What you see is its riskiest slice, running <b>inside your browser</b> on Relate WebAssembly. Every panel is a real Cypher query.",
+    text: "RepoCortex parsed every file, symbol, call and commit of <b>relatedb/relate</b> into a single 24 MB Relate file: <b>46k nodes, 155k edges</b> from 1,479 commits. What you see is its riskiest slice, running <b>inside your browser</b> on Relate WebAssembly. Every panel is a real Cypher query.",
     ms: 8000,
     run: () => { setPreset(null); believedAt = null; highlight = null; highlightEdges = null; pulse = new Set(); focusOn(null, 40); },
   },
@@ -866,18 +864,18 @@ const STEPS: Step[] = [
     run: () => runPreset("hotspots"),
   },
   {
-    title: "An agent is about to edit scope/mod.rs",
-    text: "Before touching the #1 hotspot it asks for the <b>blast radius</b>: one query unions IMPORTS (2 hops), CALLS into its symbols and git co-change. That's everything that could break.",
+    title: "An agent is about to edit plan_node/mod.rs",
+    text: "Before touching the code that produces every EXPLAIN/PROFILE plan, it asks for the <b>blast radius</b>: one query unions IMPORTS (2 hops), CALLS into its symbols and git co-change. That's everything that could break.",
     ms: 8000,
     run: () => runPreset("blast"),
   },
   {
     title: "…but the import graph lies",
-    text: "<b>relate-planner/src/names.rs</b> lives in another crate and neither imports nor calls scope/mod.rs, yet the last two scope fixes had to change <b>both</b>. Static analysis can't see this trap. An agent already got burned here, and its warning surfaces <b>before</b> the edit.",
+    text: "<b>plan_wire.rs</b> and <b>plan_keys.rs</b> live in another crate (relate-model) and neither is imported or called by plan_node/mod.rs, yet <b>13 commits</b> had to change both: they decode the plan it produces. Static analysis can't see this trap. An agent already got burned here, and its warning surfaces <b>before</b> the edit.",
     ms: 9500,
     run: () => {
       setPreset(null);
-      const r = runInEditor(TRAP_QUERY, "🪤 Hidden traps around scope/mod.rs", "Co-change edges with <b>no IMPORTS and no CALLS</b> behind them, joined to active agent lessons on the far side.", ["cochange", "applies"], { target: BLAST_TARGET });
+      const r = runInEditor(TRAP_QUERY, "🪤 Hidden traps around plan_node/mod.rs", "Co-change edges with <b>no IMPORTS and no CALLS</b> behind them (checked on the full 155k-edge graph and stored on the edge as <code>r.hidden</code>), joined to active agent lessons on the far side.", ["cochange", "applies"], { target: BLAST_TARGET });
       if (!r.error) {
         highlight?.add(BLAST_TARGET);
         const t = byId.get(BLAST_TARGET)!;
@@ -889,13 +887,13 @@ const STEPS: Step[] = [
   },
   {
     title: "Before committing: what did I forget?",
-    text: "The same check runs on a whole change set, here just scope/mod.rs. <b>HIDDEN</b> partners have no import or call to anything you touched, so no compiler, test or static analysis will point at them. Shift-click files to build your own change.",
+    text: "The same check runs on a whole change set, here just plan_node/mod.rs. <b>HIDDEN</b> partners have no import or call to anything you touched, so no compiler, test or static analysis will point at them. Shift-click files to build your own change.",
     ms: 8500,
     run: () => { changeSet.splice(0, changeSet.length, BLAST_TARGET); renderChips(); reviewChange(); },
   },
   {
     title: "Memory that knows when it was wrong",
-    text: "Each lesson has <b>valid time</b> and <b>transaction time</b>. Replaying November: watch corrections <b>close</b> old beliefs and link <code>SUPERSEDES</code>, atomically, in one transaction.",
+    text: "Each lesson has <b>valid time</b> and <b>transaction time</b>. Replaying the last month: watch corrections <b>close</b> old beliefs and link <code>SUPERSEDES</code>, atomically, in one transaction.",
     ms: 10000,
     run: (tok) => {
       asOfInput.value = "0";
@@ -925,7 +923,7 @@ const STEPS: Step[] = [
   },
   {
     title: "Your turn",
-    text: "Full audit trail of what every agent believed, and who corrected it. The same graph powers an <b>MCP server</b> and a <b>Claude Code hook</b> that warns before every edit. Backtested on Relate's last 60 commits, it finds the file you forgot <b>1.41×</b> as often as the import graph. Now edit the Cypher, click a file, or drag the slider.",
+    text: "Full audit trail of what every agent believed, and who corrected it. The same graph powers an <b>MCP server</b> and a <b>Claude Code hook</b> that warns before every edit. Backtested on Relate's last 60 commits, it finds the file you forgot <b>1.57×</b> as often as the import graph. Now edit the Cypher, click a file, or drag the slider.",
     ms: 0,
     run: () => runPreset("lessons"),
   },

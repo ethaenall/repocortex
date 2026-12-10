@@ -13,13 +13,13 @@ step "build"
 cargo build --release
 
 if [ ! -d "$SRC/.git" ]; then
-  step "clone relatedb/relate (depth 250)"
-  git clone --depth=250 https://github.com/relatedb/relate "$SRC"
+  step "clone relatedb/relate (full history)"
+  git clone https://github.com/relatedb/relate "$SRC"
 fi
 echo "relate source: $SRC @ $(git -C "$SRC" rev-parse --short HEAD)"
 
 step "index"
-$BIN index "$SRC" --db data/relate-repo.rl
+$BIN index "$SRC" --db data/relate-repo.rl --max-commits 2000
 step "seed-memory"
 $BIN seed-memory --db data/relate-repo.rl
 step "export-web"

@@ -88,7 +88,7 @@ pub fn review(conn: &mut Connection, files: &[String]) -> Result<Json> {
         "likely_missing": missing,
         "hidden_missing": hidden,
         "warnings": warnings,
-        "elapsed_ms": (t.elapsed().as_secs_f64() * 1e5).round() / 100.0,
+        "compute_ms": (t.elapsed().as_secs_f64() * 1e5).round() / 100.0,
     }))
 }
 
@@ -150,7 +150,7 @@ pub fn backtest(conn: &mut Connection, n_test: usize, k: usize, skip: usize) -> 
     }
 
     #[derive(Default)]
-    struct Tally { trials: usize, cochange: usize, imports: usize, combined: usize, hidden_catches: usize, invisible_to_imports: usize }
+    struct Tally { trials: usize, cochange: usize, imports: usize, combined: usize, shipped: usize, same_dir: usize, hidden_catches: usize, invisible_to_imports: usize }
     let mut tl = Tally::default();
     let mut examples: Vec<Json> = Vec::new();
     let mut tests_sorted = test_idx.clone();
@@ -165,6 +165,9 @@ pub fn backtest(conn: &mut Connection, n_test: usize, k: usize, skip: usize) -> 
         for h in fs {
             let given: Vec<&String> = fs.iter().filter(|f| *f != h).collect();
             let mut co: BTreeMap<&str, f64> = BTreeMap::new();
+            // the stricter rule the stored CO_CHANGED_WITH edges (and so `review`) use
+            let mut co_strict: BTreeMap<&str, f64> = BTreeMap::new();
+            let mut dir: BTreeMap<&str, f64> = BTreeMap::new();
             let mut im: BTreeMap<&str, f64> = BTreeMap::new();
             for g in &given {
                 if let Some(ps) = pairs.get(*g) {
@@ -172,6 +175,9 @@ pub fn backtest(conn: &mut Connection, n_test: usize, k: usize, skip: usize) -> 
                         if n >= MIN_PAIR_COUNT && !given.contains(&p) {
                             let conf = n as f64 / churn[*g].max(churn[p]) as f64;
                             *co.entry(p.as_str()).or_default() += conf;
+                            if n as u32 >= crate::indexer::git::MIN_COUNT && conf >= crate::indexer::git::MIN_CONFIDENCE {
+                                *co_strict.entry(p.as_str()).or_default() += conf;
+                            }
                         }
                     }
                 }
@@ -192,12 +198,25 @@ pub fn backtest(conn: &mut Connection, n_test: usize, k: usize, skip: usize) -> 
             for (p, n) in &im {
                 *comb.entry(p).or_default() += n;
             }
+            let mut strict: BTreeMap<&str, f64> = co_strict.iter().map(|(a, b)| (*a, CO_WEIGHT * b)).collect();
+            for (p, n) in &im {
+                *strict.entry(p).or_default() += n;
+            }
+            // naive baseline: other files of the same directories, most-churned first
+            let dirs: HashSet<&str> = given.iter().map(|g| g.rsplit_once('/').map_or("", |x| x.0)).collect();
+            for (f, c) in &churn {
+                if !given.contains(&f) && dirs.contains(f.rsplit_once('/').map_or("", |x| x.0)) {
+                    dir.insert(f.as_str(), *c as f64);
+                }
+            }
             let linked = given.iter().any(|g| imports.get(*g).is_some_and(|n| n.contains(h)));
             let (hc, hi, hb) = (top(&co).contains(h), top(&im).contains(h), top(&comb).contains(h));
             tl.trials += 1;
             tl.cochange += hc as usize;
             tl.imports += hi as usize;
             tl.combined += hb as usize;
+            tl.shipped += top(&strict).contains(h) as usize;
+            tl.same_dir += top(&dir).contains(h) as usize;
             if !linked {
                 tl.invisible_to_imports += 1;
                 if hb {
@@ -218,12 +237,14 @@ pub fn backtest(conn: &mut Connection, n_test: usize, k: usize, skip: usize) -> 
             "imports_only": pct(tl.imports),
             "cochange_only": pct(tl.cochange),
             "repocortex": pct(tl.combined),
+            "review_rule": pct(tl.shipped),
+            "same_directory": pct(tl.same_dir),
         },
         "invisible_to_imports": tl.invisible_to_imports,
         "caught_although_invisible": tl.hidden_catches,
         "examples": examples,
         "skipped_newest": skip,
         "method": "hide one file of each test commit, rank suggestions from the rest; co-change stats rebuilt only from earlier commits (commits > 40 files ignored); weights frozen on the preceding window; import graph from the current index",
-        "elapsed_ms": (t.elapsed().as_secs_f64() * 1e5).round() / 100.0,
+        "compute_ms": (t.elapsed().as_secs_f64() * 1e5).round() / 100.0,
     }))
 }

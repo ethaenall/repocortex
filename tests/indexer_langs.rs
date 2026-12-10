@@ -231,3 +231,68 @@ fn java_package() {
     assert!(!g.test(&app));
     assert!(!g.test(&strings));
 }
+
+/// Hidden co-change traps must not be invented for files that reference each
+/// other through `#[path]` child modules, re-exports from them, inline
+/// qualified paths, `use`-bound module prefixes, macro bodies or a parent's
+/// private `use` (the relate-model `wire.rs` / `plan_keys.rs` layout).
+#[test]
+fn rust_path_mods_inline_paths_and_private_uses() {
+    let dir = new_repo();
+    let r = dir.path();
+    write(r, "Cargo.toml", "[workspace]\nmembers = [\"model\", \"app\"]\n");
+    write(r, "model/Cargo.toml", "[package]\nname = \"model\"\nversion = \"0.1.0\"\n");
+    write(r, "model/src/lib.rs", "pub mod wire;\nmod temporal;\n");
+    write(
+        r,
+        "model/src/wire.rs",
+        "#[path = \"plan_keys.rs\"]\npub mod plan_keys;\n\n#[path = \"plan_wire.rs\"]\nmod plan_wire;\n\n\
+         #[path = \"plan_memo.rs\"]\nmod plan_memo;\n\n#[path = \"notes.rs\"]\nmod notes;\n\n\
+         pub use plan_wire::{plan_node_wire, PlanNodeWire};\npub use plan_memo::MemoKinds;\npub use notes::Notification;\n\n\
+         pub mod inline_keys {\n    pub const K: &str = \"k\";\n}\n",
+    );
+    write(r, "model/src/plan_keys.rs", "pub const ESTIMATED_ROWS: &str = \"EstimatedRows\";\npub const ARGS: &str = \"args\";\n");
+    write(r, "model/src/plan_wire.rs", "pub struct PlanNodeWire;\n\npub fn plan_node_wire() -> PlanNodeWire {\n    PlanNodeWire\n}\n");
+    write(r, "model/src/plan_memo.rs", "pub struct MemoKinds;\n");
+    write(r, "model/src/notes.rs", "pub struct Notification;\n");
+    // `use super::{NANOS}` where the parent only has a *private* `use field::NANOS`
+    write(r, "model/src/temporal/mod.rs", "mod arith;\nmod field;\n\nuse field::NANOS;\n\npub fn day() -> i64 {\n    NANOS\n}\n");
+    write(r, "model/src/temporal/field.rs", "pub(super) const NANOS: i64 = 86_400;\n");
+    write(r, "model/src/temporal/arith.rs", "use super::NANOS;\n\npub(super) fn twice() -> i64 {\n    NANOS * 2\n}\n");
+    write(r, "app/Cargo.toml", "[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n[dependencies]\nmodel = { path = \"../model\" }\n");
+    write(r, "app/src/lib.rs", "pub mod serialize;\npub mod tree;\npub mod inline;\npub mod bound;\npub mod macros;\npub mod testonly;\npub mod plain;\n");
+    // (1) `use krate::wire::plan_keys;` names a #[path] child module
+    write(r, "app/src/serialize.rs", "use model::wire::plan_keys;\n\npub fn key() -> &'static str {\n    plan_keys::ESTIMATED_ROWS\n}\n");
+    // (2) `use krate::wire::{Name}` re-exported from #[path] children
+    write(r, "app/src/tree.rs", "use model::wire::{Notification, PlanNodeWire};\n\npub fn n(_: Notification, _: PlanNodeWire) {}\n");
+    // (3) fully qualified inline paths in types and expressions, no `use`
+    write(
+        r,
+        "app/src/inline.rs",
+        "pub struct S {\n    pub kinds: model::wire::MemoKinds,\n}\n\npub fn args() -> &'static str {\n    model::wire::plan_keys::ARGS\n}\n\n\
+         pub fn local() -> &'static str {\n    crate::plain::NAME\n}\n",
+    );
+    // a `use`-bound module prefix: `use model::wire; wire::plan_node_wire()`
+    write(r, "app/src/bound.rs", "use model::wire;\n\npub fn go() {\n    let _ = wire::plan_node_wire();\n}\n");
+    // paths inside macro bodies
+    write(r, "app/src/macros.rs", "pub fn show() -> String {\n    format!(\"{}\", model::wire::plan_keys::ARGS)\n}\n");
+    // references only from a #[cfg(test)] fn stay test-only
+    write(r, "app/src/testonly.rs", "pub fn real() {}\n\n#[cfg(test)]\nfn helper() -> &'static str {\n    model::wire::plan_keys::ARGS\n}\n");
+    write(r, "app/src/plain.rs", "pub const NAME: &str = \"plain\";\n\npub fn f() -> String {\n    // Type::new() / Enum::Variant / std paths never resolve to files\n    String::new()\n}\n");
+    let g = index(r);
+
+    assert!(g.imports("model/src/wire.rs", "model/src/plan_keys.rs"));
+    assert!(g.imports("app/src/serialize.rs", "model/src/plan_keys.rs"), "{:?}", g.imports_of("app/src/serialize.rs"));
+    assert!(g.imports("app/src/tree.rs", "model/src/notes.rs"), "{:?}", g.imports_of("app/src/tree.rs"));
+    assert!(g.imports("app/src/tree.rs", "model/src/plan_wire.rs"));
+    assert!(g.imports("app/src/inline.rs", "model/src/plan_memo.rs"), "{:?}", g.imports_of("app/src/inline.rs"));
+    assert!(g.imports("app/src/inline.rs", "model/src/plan_keys.rs"));
+    assert!(g.imports("app/src/inline.rs", "app/src/plain.rs"));
+    assert!(g.imports("app/src/bound.rs", "model/src/plan_wire.rs"), "{:?}", g.imports_of("app/src/bound.rs"));
+    assert!(g.imports("app/src/macros.rs", "model/src/plan_keys.rs"), "{:?}", g.imports_of("app/src/macros.rs"));
+    assert!(g.imports("model/src/temporal/arith.rs", "model/src/temporal/field.rs"), "{:?}", g.imports_of("model/src/temporal/arith.rs"));
+    // precision: no edges from test-only code, and the inline `mod` is not a file
+    assert!(!g.imports("app/src/testonly.rs", "model/src/plan_keys.rs"), "{:?}", g.imports_of("app/src/testonly.rs"));
+    assert!(g.imports_of("app/src/plain.rs").is_empty(), "{:?}", g.imports_of("app/src/plain.rs"));
+    assert!(!g.imports("app/src/serialize.rs", "model/src/plan_wire.rs"));
+}

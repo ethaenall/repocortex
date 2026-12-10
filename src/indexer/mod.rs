@@ -143,6 +143,11 @@ struct Resolver<'a> {
     rust_defs: HashMap<&'a str, HashSet<&'a str>>,
     /// Rust file → its `pub use` re-exports
     rust_reexports: HashMap<&'a str, &'a [ReExport]>,
+    /// Rust file → its private module-level `use`s (seen only by descendants)
+    rust_uses: HashMap<&'a str, &'a [ReExport]>,
+    /// Rust file → module name → file, from its `mod name;` declarations
+    /// (honouring `#[path = ".."]`, which the directory layout cannot show)
+    rust_mod_decls: HashMap<String, HashMap<String, String>>,
     /// (module dir, module path) from `go.mod`, longest module path first
     go_mods: Vec<(String, String)>,
     /// Go package dir → its non-test `.go` files
@@ -184,6 +189,7 @@ impl<'a> Resolver<'a> {
         }
         let mut rust_defs: HashMap<&str, HashSet<&str>> = HashMap::new();
         let mut rust_reexports: HashMap<&str, &[ReExport]> = HashMap::new();
+        let mut rust_uses: HashMap<&str, &[ReExport]> = HashMap::new();
         let mut go_pkgs: HashMap<String, Vec<String>> = HashMap::new();
         let mut java_suffix: HashMap<String, Vec<String>> = HashMap::new();
         let mut java_dirs: HashMap<String, Vec<String>> = HashMap::new();
@@ -195,6 +201,9 @@ impl<'a> Resolver<'a> {
                     defs.extend(r.parsed.items.iter().map(String::as_str));
                     if !r.parsed.reexports.is_empty() {
                         rust_reexports.insert(r.path.as_str(), r.parsed.reexports.as_slice());
+                    }
+                    if !r.parsed.uses.is_empty() {
+                        rust_uses.insert(r.path.as_str(), r.parsed.uses.as_slice());
                     }
                 }
                 "go" if !r.path.ends_with("_test.go") => {
@@ -214,7 +223,35 @@ impl<'a> Resolver<'a> {
             v.sort();
         }
         go_mods.sort_by(|a, b| b.1.len().cmp(&a.1.len()).then(a.0.cmp(&b.0)));
-        Self { files, crates, crate_roots, py_suffix, rust_defs, rust_reexports, go_mods, go_pkgs, java_suffix, java_dirs }
+        let mut me = Self {
+            files,
+            crates,
+            crate_roots,
+            py_suffix,
+            rust_defs,
+            rust_reexports,
+            rust_uses,
+            rust_mod_decls: HashMap::new(),
+            go_mods,
+            go_pkgs,
+            java_suffix,
+            java_dirs,
+        };
+        let mut decls: HashMap<String, HashMap<String, String>> = HashMap::new();
+        for r in recs.iter().filter(|r| r.language == "rust") {
+            for imp in &r.parsed.imports {
+                let (name, path) = match imp {
+                    ImportRef::RustMod(name) => (name, None),
+                    ImportRef::RustModAt { name, path, .. } => (name, path.as_deref()),
+                    _ => continue,
+                };
+                if let Some(t) = me.mod_decl(&r.path, name, path) {
+                    decls.entry(r.path.clone()).or_default().insert(name.clone(), t);
+                }
+            }
+        }
+        me.rust_mod_decls = decls;
+        me
     }
 
     /// Directory holding a Rust module's children.
@@ -225,7 +262,16 @@ impl<'a> Resolver<'a> {
         if matches!(stem.as_str(), "lib" | "main" | "mod") { dir } else { join(&dir, &stem) }
     }
 
+    /// Child module `name` of `file`: its `mod name;` declaration (so
+    /// `#[path]` modules resolve), else the conventional file layout.
     fn child_mod(&self, file: &str, name: &str) -> Option<String> {
+        if let Some(t) = self.rust_mod_decls.get(file).and_then(|m| m.get(name)) {
+            return Some(t.clone());
+        }
+        self.fs_child_mod(file, name)
+    }
+
+    fn fs_child_mod(&self, file: &str, name: &str) -> Option<String> {
         let d = Self::mod_dir(file);
         [join(&d, &format!("{name}.rs")), join(&d, &format!("{name}/mod.rs"))]
             .into_iter()
@@ -240,7 +286,7 @@ impl<'a> Resolver<'a> {
                 let cand = normalize(&Path::new(dir_of(file)).join(p));
                 self.files.contains(&cand).then_some(cand)
             }
-            None => self.child_mod(file, name),
+            None => self.fs_child_mod(file, name),
         }
     }
 
@@ -264,7 +310,8 @@ impl<'a> Resolver<'a> {
         let mut out: Vec<String> = match imp {
             ImportRef::RustMod(name) => self.child_mod(from, name).into_iter().collect(),
             ImportRef::RustModAt { name, path, .. } => self.mod_decl(from, name, path.as_deref()).into_iter().collect(),
-            ImportRef::RustUse(segs) => self.resolve_rust_use(from, segs),
+            ImportRef::RustUse(segs) => self.resolve_rust_use(from, segs, true),
+            ImportRef::RustPath(segs) => self.resolve_rust_use(from, segs, false),
             ImportRef::Py(dots, module) => self.resolve_py(from, *dots, module).into_iter().collect(),
             ImportRef::Js(spec) => self.resolve_js(from, spec).into_iter().collect(),
             ImportRef::Go(spec) => self.resolve_go(spec),
@@ -278,7 +325,14 @@ impl<'a> Resolver<'a> {
 
     /// Walk a `use` path through module files: the deepest module file
     /// reached and the index of the first segment not consumed as a module.
+    /// `root_fallback` lets a bare first segment name a crate-root module
+    /// (lenient, for `use`); inline paths only accept crates, `crate`,
+    /// `self`, `super` and the file's own child modules.
     fn walk_rust_use(&self, from: &str, segs: &[String]) -> Option<(String, usize)> {
+        self.walk_rust_path(from, segs, true)
+    }
+
+    fn walk_rust_path(&self, from: &str, segs: &[String], root_fallback: bool) -> Option<(String, usize)> {
         let first = segs.first()?;
         let mut cur: String = match first.as_str() {
             "crate" => {
@@ -291,6 +345,9 @@ impl<'a> Resolver<'a> {
                 Some(root) => root.clone(),
                 // `use foo::...` where `foo` is a sibling module declared in this crate
                 None => self.child_mod(from, other).or_else(|| {
+                    if !root_fallback {
+                        return None;
+                    }
                     let (_, name) = crate_dir_of(from, self.crates)?;
                     let root = self.crate_roots.get(name)?;
                     self.child_mod(root, other)
@@ -322,24 +379,32 @@ impl<'a> Resolver<'a> {
     /// `use krate::{Item}` → the module file reached, plus — when that file
     /// only re-exports `Item` (`pub use defs::*;` / `pub use defs::Item;`) —
     /// the file(s) that actually define it.
-    fn resolve_rust_use(&self, from: &str, segs: &[String]) -> Vec<String> {
-        let Some((cur, k)) = self.walk_rust_use(from, segs) else { return Vec::new() };
+    fn resolve_rust_use(&self, from: &str, segs: &[String], root_fallback: bool) -> Vec<String> {
+        let Some((cur, k)) = self.walk_rust_path(from, segs, root_fallback) else { return Vec::new() };
         let mut out = vec![cur.clone()];
         if let Some(name) = segs.get(k) {
             if !self.defines(&cur, name) {
-                self.find_reexport(&cur, name, 0, &mut out);
+                // a module's private `use`s are visible to its descendants
+                let private = from.starts_with(&format!("{}/", Self::mod_dir(&cur)));
+                self.find_reexport(&cur, name, 0, private, &mut out);
             }
         }
         out
     }
 
-    /// Follow `file`'s `pub use` items to the definer of `name`; pushes the
-    /// definer (and returns true) when found.
-    fn find_reexport(&self, file: &str, name: &str, depth: usize, out: &mut Vec<String>) -> bool {
+    /// Follow `file`'s `pub use` items (plus its private `use`s when
+    /// `private`) to the definer of `name`; pushes the definer (and returns
+    /// true) when found.
+    fn find_reexport(&self, file: &str, name: &str, depth: usize, private: bool, out: &mut Vec<String>) -> bool {
         if depth >= MAX_REEXPORT_DEPTH {
             return false;
         }
-        let Some(res) = self.rust_reexports.get(file) else { return false };
+        let public = self.rust_reexports.get(file).copied().unwrap_or_default();
+        let uses = if private { self.rust_uses.get(file).copied().unwrap_or_default() } else { &[] };
+        if public.is_empty() && uses.is_empty() {
+            return false;
+        }
+        let res: Vec<&ReExport> = public.iter().chain(uses).collect();
         // explicit `pub use path::Name [as Alias]` wins over globs (Rust shadowing)
         for r in res.iter().filter(|r| !r.glob) {
             let exported = r.alias.as_deref().or(r.path.last().map(String::as_str));
@@ -351,7 +416,7 @@ impl<'a> Resolver<'a> {
                 continue;
             }
             if let Some(inner) = r.path.get(k) {
-                if !self.defines(&f, inner) && self.find_reexport(&f, inner, depth + 1, out) {
+                if !self.defines(&f, inner) && self.find_reexport(&f, inner, depth + 1, false, out) {
                     return true;
                 }
             }
@@ -367,7 +432,7 @@ impl<'a> Resolver<'a> {
                 out.push(f);
                 return true;
             }
-            if self.find_reexport(&f, name, depth + 1, out) {
+            if self.find_reexport(&f, name, depth + 1, false, out) {
                 return true;
             }
         }

@@ -1,6 +1,6 @@
 # RepoCortex
 
-**Your coding agent is about to edit a file. RepoCortex tells it what breaks, what silently changes with it, and what other agents already got wrong there, from one 22 MB Relate file with no server.**
+**Your coding agent is about to edit a file. RepoCortex tells it what breaks, what silently changes with it, and what other agents already got wrong there, from one 24 MB Relate file with no server.**
 
 ![60-second story mode: hotspots, blast radius, a hidden cross-crate trap, bi-temporal time travel and semantic recall, all running in Relate WASM](docs/img/story.gif)
 
@@ -16,28 +16,32 @@ cd web && npm install && npm run dev                           # open the URL, p
 ### Use it on your own repo: one command
 
 ```bash
-cd ~/code/your-repo && /path/to/repocortex init
+cargo install --path .                 # once, from this repo
+cd ~/code/your-repo && repocortex init
 ```
 
 `init` indexes the repository into `.repocortex/cortex.rl` (Rust, Python, TS/JS + git history, usually a few seconds), prints its risk hotspots, and wires it into Claude Code: an `mcpServers.repocortex` entry in `.mcp.json` and a pre-edit hook in `.claude/settings.json`. Existing servers, hooks and settings are merged, never overwritten, and rerunning it is idempotent. `--no-config` only indexes.
 
 ### The moment it pays off
 
-An agent is about to change `relate-executor/src/exec/scope/mod.rs`, the riskiest file in [relatedb/relate](https://github.com/relatedb/relate). The import graph names its dependents. It does **not** show that `relate-planner/src/names.rs`, in another crate with no import or call between the two, had to change in the same two commits (REL8-2508, REL8-3139). RepoCortex mines that from git, flags it as a **hidden trap**, and attaches the warning another agent recorded there, in 55 ms:
+An agent is about to change `relate/src/plan_node/mod.rs`, the code that produces Relate's EXPLAIN/PROFILE plans in [relatedb/relate](https://github.com/relatedb/relate). The import graph names its 200+ dependents. It does **not** show that `relate-model/src/plan_wire.rs` and `plan_keys.rs`, in another crate with no import or call between them, had to change in the same commit **13 and 12 times** over the last month: they decode and key the plan wire format that `plan_node` emits. RepoCortex mines that from git, flags both as **hidden traps**, and attaches the warning another agent recorded there:
 
 ```text
-$ repocortex query blast-radius relate/relate-executor/src/exec/scope/mod.rs
-💥 Blast radius of relate/relate-executor/src/exec/scope/mod.rs
-  209 impacted files · 5 hidden co-change traps · 1 active agent warnings
+$ repocortex query blast-radius relate/relate/src/plan_node/mod.rs
+💥 Blast radius of relate/relate/src/plan_node/mod.rs
+  221 impacted files · 5 hidden co-change traps · 4 active agent warnings
   ...
   ⚠ Hidden traps: no IMPORTS or CALLS, but git says they change together
-    relate/relate-planner/src/names.rs  co-changed 2x (confidence 0.4)
+    relate/relate-model/src/plan_wire.rs  co-changed 13x (confidence 0.619)
+    relate/relate-model/src/plan_keys.rs  co-changed 12x (confidence 0.571)
     ...
   🧠 Active agent warnings on impacted files
-    HIGH     scope.star-exports  relate/relate-planner/src/names.rs
-             CALL / RETURN * scope exports are decided twice: relate-planner names.rs
-             (call_subquery_export_columns) and the executor's exec/scope/mod.rs. ...
-  ⏱  55.31 ms on Relate
+    HIGH     plan.wire-format  relate/relate-model/src/plan_wire.rs
+             The EXPLAIN/PROFILE plan wire form is produced in relate/src/plan_node
+             (PlanNode::to_value) but decoded here and keyed in plan_keys.rs. plan_node/mod.rs
+             imports neither, yet 13 commits had to change both. Adding a plan field or metric?
+             Update plan_keys + this decoder in the same change, or clients silently drop it.
+  ⏱  ~100–170 ms on Relate
 ```
 
 When that agent later learns something better, it records a correction. Relate closes the old belief and links `SUPERSEDES` in the same transaction, and the filtered vector index makes sure the outdated advice never comes back in recall.
@@ -49,23 +53,19 @@ For each of the last 60 real commits, hide one changed file and ask "what did I 
 ```text
 $ repocortex query backtest
 🎯 Backtest: "which file did I forget?" 60 commits · 532 leave-one-out trials · top-5
-  hide one file of each test commit, rank suggestions from the rest; co-change stats rebuilt only from earlier commits (commits > 40 files ignored); weights frozen on the preceding window; import graph from the current index
 
-  import graph only     20.9%  ████████
-  git co-change only    22.4%  █████████
-  RepoCortex (both)     29.5%  ████████████
+  same directory        14.8%  ██████
+  import graph only     21.6%  █████████
+  git co-change only    25.0%  ██████████
+  as shipped in review  30.6%  ████████████
+  RepoCortex (both)     34.0%  ██████████████
 
-  1.41× the import graph alone at finding the forgotten file.
+  1.57× the import graph alone at finding the forgotten file.
 
-  117 of the forgotten files had no import link to the rest of the commit; RepoCortex still recovered 15 of them.
-    e.g. commit 443dd00993 forgot relate/relate-core/src/static_input_types.rs
-    e.g. commit a599d401c7 forgot surfaces/relate-cli/src/clone_cmd.rs
-    e.g. commit 0a1ea410c7 forgot relate/relate-error/src/classification.rs
-    e.g. commit eb53139547 forgot surfaces/relate-cli/src/flags.rs
-  ⏱  254.28 ms on Relate
+  69 of the forgotten files had no import link to the rest of the commit; RepoCortex still recovered 6 of them.
 ```
 
-**1.41× the import graph** at putting the forgotten file in the top 5, and it finds files that no static analysis can see. The numbers are modest in absolute terms (one hidden file among up to 40, from a 250-commit shallow history), and they are measured honestly.
+**1.57× the import graph** at putting the forgotten file in the top 5, on 1,479 commits of real history. On the earlier tuning window (`--skip 60`) the same weights give 26.9% vs 18.6% for imports. "As shipped in review" is the stricter rule `query review` uses (≥ 2 co-changes, confidence ≥ 0.25), so it trades a little recall for fewer false alarms. The absolute numbers are modest (one hidden file among up to 40 candidates), and they are measured honestly: no look-ahead, frozen weights, and the baselines are printed next to the result.
 
 ### Three ways it reaches an agent
 
@@ -75,19 +75,20 @@ $ repocortex query backtest
 
 ### At a glance
 
-The committed store [`data/relate-repo.rl`](data/relate-repo.rl) indexes **relatedb/relate itself** (the last 250 commits):
+The committed store [`data/relate-repo.rl`](data/relate-repo.rl) indexes **relatedb/relate itself** (its full history: 1,479 commits, Nov 6 to Dec 10 2026):
 
 | | |
 |---|---|
-| Store | **22.3 MB**, single file, Relate `.rl` bundle (Parquet snapshot + empty WAL) |
-| Nodes | **44,035**: 40,587 `Symbol` · 3,161 `File` · 250 `Commit` · 16 `Episode` · 16 `Lesson` · 5 `Author` |
-| Relationships | **132,456**: 72,592 `CALLS` · 40,587 `CONTAINS` · 12,298 `IMPORTS` · 5,685 `MODIFIED` · 981 `CO_CHANGED_WITH` · 250 `AUTHORED` · 27 `APPLIES_TO` · 16 `FROM` · 16 `TOUCHED` · 4 `SUPERSEDES` |
-| Full re-index | 3,161 files parsed (2,897 with `syn`) + git log + batched transactions in **~12–18 s** |
-| Point read (in-process) | **p50 21 µs · p95 31 µs** on the 44k-node store |
+| Store | **24.3 MB**, single file, Relate `.rl` bundle (Parquet snapshot + empty WAL) |
+| Nodes | **46,377**: 41,590 `Symbol` · 3,265 `File` · 1,479 `Commit` · 16 `Episode` · 16 `Lesson` · 11 `Author` |
+| Relationships | **159,151**: 76,150 `CALLS` · 41,590 `CONTAINS` · 22,587 `IMPORTS` · 14,380 `MODIFIED` · 2,902 `CO_CHANGED_WITH` · 1,479 `AUTHORED` · 27 `APPLIES_TO` · 16 `FROM` · 16 `TOUCHED` · 4 `SUPERSEDES` |
+| Full re-index | 3,265 files parsed (2,897 with `syn`) + git log + batched transactions in **~12–18 s** |
+| Point read (in-process) | **p50 21 µs · p95 31 µs** on the 46k-node store |
 | 1-hop memory read | **p50 38 µs · p95 66 µs** |
 | `recall_lessons` (filtered vector search + graph re-rank) | **1.5–7 ms** |
-| `blast_radius` (imports ∪ calls ∪ co-change ∪ warnings) | **~55–70 ms** over 132k edges |
-| 4-agent swarm | 40/40 transactions committed, **6–13 write-write conflicts retried, 0 lost writes** |
+| `blast_radius` (imports ∪ calls ∪ co-change ∪ warnings) | **~55–170 ms** over 159k edges |
+| 4-agent swarm | 40/40 transactions committed, **typically 6–15 write-write conflicts retried, 0 lost writes** |
+| End to end | CLI or hook process including a cold open of the 24 MB store: **~0.8–0.9 s**. Full numbers: [docs/BENCHMARKS.md](docs/BENCHMARKS.md) |
 | Browser | 9.5 MB Relate WASM boots in **~90 ms** and loads the 504-node core subgraph in **~230 ms**. All Cypher runs client-side in 1–35 ms |
 
 ## Use case
@@ -98,7 +99,7 @@ RepoCortex answers three questions before an agent touches a file:
 
 1. **What breaks?** (`blast_radius`) is a multi-hop walk over static `IMPORTS`, behavioural `CALLS`, and historical `CO_CHANGED_WITH` coupling mined from git. It flags **hidden traps**: files that always change together but have no static edge between them.
 2. **What do we already know?** (`recall_lessons`) is semantic recall over the lessons agents have recorded. It runs as Relate's native filtered vector search, so superseded beliefs are dropped inside the index scan. Results are re-ranked by graph distance to the file being edited.
-3. **What changed in our understanding?** (`record_lesson`, `lesson_history`) is bi-temporal memory. A new lesson in the same `(file, slot)` closes the old one (`closedAt`, `validTo`) and links `(new)-[:SUPERSEDES]->(old)` in **one transaction**. Agents always see the current belief, and the full audit trail stays queryable, including "what did we believe on Nov 10?".
+3. **What changed in our understanding?** (`record_lesson`, `lesson_history`) is bi-temporal memory. A new lesson in the same `(file, slot)` closes the old one (`closedAt`, `validTo`) and links `(new)-[:SUPERSEDES]->(old)` in **one transaction**. Agents always see the current belief, and the full audit trail stays queryable, including "what did we believe on Nov 25?" (`--as-of 2026-11-25`).
 
 There is also `risk_hotspots` (churn × fan-in × call-in × coupling × active warnings), `why_coupled` (the commits behind a co-change edge), `search_symbols` (semantic code search) and `timeline`.
 
@@ -108,8 +109,8 @@ There is also `risk_hotspots` (churn × fan-in × call-in × coupling × active 
 
 - **Mode: single file**: `Database::open("data/relate-repo.rl")`, the Relate `.rl` bundle, for the CLI, the MCP server and the concurrency harness. The same graph is also hydrated into **`@relate/relate-wasm`** in the browser.
 - **Why this mode:**
-  - **The memory lives with the code.** The `.rl` is one 22 MB file committed next to the source, so `git clone` gives every agent and every judge the same topology and the same memory. There is no database server to provision and no connection string.
-  - **Durable and transactional.** Writes go through Relate's fsynced WAL with Parquet checkpoints. After bulk indexing, RepoCortex compacts the bundle with `Database::clone` (snapshot + empty WAL). That took the store from 96 MB to 22 MB.
+  - **The memory lives with the code.** The `.rl` is one 24 MB file committed next to the source, so `git clone` gives every agent and every judge the same topology and the same memory. There is no database server to provision and no connection string.
+  - **Durable and transactional.** Writes go through Relate's fsynced WAL with Parquet checkpoints. After bulk indexing, RepoCortex compacts the bundle with `Database::clone` (snapshot + empty WAL). That took the store from 96 MB to about 24 MB.
   - **Multi-agent, one process.** Agent threads share one `Arc<Database>`, each with its own `db.connect()`. Reads are MVCC snapshots. Writes are optimistic and serialize at WAL append. A write-write race comes back as the typed `Error::Conflict` (`error_info(e).retryable`), which RepoCortex rolls back and retries with exponential backoff.
   - **Interoperable.** The official `relate` CLI and `relate serve --mcp stdio --read-only` open the exact same file (see `.mcp.json`).
 - **What the graph models:**
@@ -143,7 +144,7 @@ You need Rust (the pinned `rust-toolchain.toml` makes `rustup` fetch 1.99.1, whi
 git clone <this repo> repocortex && cd repocortex
 cargo build --release
 ./target/release/repocortex demo                                   # narrated 7-step tour
-./target/release/repocortex query review relate/relate-executor/src/exec/scope/mod.rs   # what would this change forget?
+./target/release/repocortex query review relate/relate/src/plan_node/mod.rs   # what would this change forget?
 ./target/release/repocortex query backtest                         # held-out accuracy on real history
 # every query prints readable tables; add --json for the raw structured result
 ./target/release/repocortex query blast-radius relate/relate-storage/src/wal.rs
