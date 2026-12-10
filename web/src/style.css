@@ -140,3 +140,10 @@ button.play.glow { animation: glow 2s ease-in-out infinite; }
   .story h3 { font-size: 15px; margin: 2px 0; }
   .story p { font-size: 12.5px; margin-bottom: 6px; }
 }
+.chips { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0; }
+.chip { font: 11.5px var(--mono); background: #4da3ff1f; color: #9fc4ff; border: 1px solid #4da3ff55; border-radius: 999px; padding: 3px 4px 3px 10px; display: inline-flex; gap: 4px; align-items: center; max-width: 100%; }
+.chip span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chip button { padding: 0 6px; border: none; background: transparent; color: inherit; font-size: 12px; }
+button.wide { width: 100%; }
+.badge.HIDDEN { background: #ffb02026; color: var(--warn); }
+.badge.linked { background: #5b687833; color: #a3b1c2; }

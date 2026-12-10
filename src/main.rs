@@ -26,6 +26,23 @@ enum Cmd {
         #[arg(long, default_value_t = 250)]
         max_commits: usize,
     },
+    /// One command for your own repo: index it, then wire the MCP server and
+    /// the pre-edit hook into Claude Code (.mcp.json, .claude/settings.json)
+    Init {
+        #[arg(default_value = ".")]
+        repo: PathBuf,
+        /// Store location, relative to the repository root
+        #[arg(long, default_value = ".repocortex/cortex.rl")]
+        db: String,
+        #[arg(long, default_value_t = 500)]
+        max_commits: usize,
+        /// Index only; do not touch .mcp.json or .claude/settings.json
+        #[arg(long)]
+        no_config: bool,
+        /// Skip the Claude Code edit hook
+        #[arg(long)]
+        no_hook: bool,
+    },
     /// Write the deterministic agent-memory seed (episodes, lessons, supersessions)
     SeedMemory {
         #[arg(long, default_value = DEFAULT_DB)]
@@ -262,6 +279,7 @@ fn main() -> Result<()> {
             print(&v["meta"]["exported"]);
         }
         Cmd::Demo { db: path } => demo(&path)?,
+        Cmd::Init { repo, db: rel, max_commits, no_config, no_hook } => init(&repo, &rel, max_commits, no_config, no_hook)?,
         Cmd::Hook { db: path } => {
             // A hook must never break the agent: any failure means "no extra context".
             if let Ok(Some(out)) = hook(&path) {
@@ -348,6 +366,10 @@ fn hook(path: &str) -> Result<Option<String>> {
         return Ok(None);
     }
     let mut ctx = format!("RepoCortex context for {target}: {impacted} files depend on it or change with it.");
+    let top: Vec<&str> = br["impact"].as_array().into_iter().flatten().take(5).filter_map(|r| r["file"].as_str()).collect();
+    if !top.is_empty() {
+        ctx += &format!("\nMost affected: {}.", top.join(", "));
+    }
     for l in &own {
         ctx += &format!("\nAgent lesson on this file ({}, {}): {}", l["severity"].as_str().unwrap_or(""), l["slot"].as_str().unwrap_or(""), l["summary"].as_str().unwrap_or(""));
     }
@@ -363,4 +385,42 @@ fn hook(path: &str) -> Result<Option<String>> {
     Ok(Some(serde_json::to_string(&json!({
         "hookSpecificOutput": {"hookEventName": "PreToolUse", "additionalContext": ctx}
     }))?))
+}
+
+fn init(repo: &std::path::Path, rel: &str, max_commits: usize, no_config: bool, no_hook: bool) -> Result<()> {
+    let sty = render::Style::detect();
+    let repo = repo.canonicalize()?;
+    anyhow::ensure!(repo.join(".git").exists(), "{} is not the root of a git repository", repo.display());
+    let store = repo.join(rel);
+    if let Some(dir) = store.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let store_s = store.to_string_lossy().to_string();
+    println!("{} {}", sty.bold("🧠 Indexing"), sty.cyan(&repo.display().to_string()));
+    let t = std::time::Instant::now();
+    let s = indexer::index_repo(&repo, &store_s, &indexer::IndexOptions { max_commits, fresh: true })?;
+    println!(
+        "   {} files · {} symbols · {} imports · {} calls · {} commits · {} co-change pairs → {} ({:.1} MB) in {:.1} s",
+        s.files, s.symbols, s.imports, s.calls, s.commits, s.co_changed, rel,
+        indexer::file_size(&store_s) as f64 / 1_048_576.0, t.elapsed().as_secs_f64()
+    );
+    if !no_config {
+        let exe = std::env::current_exe()?.to_string_lossy().to_string();
+        let out = repocortex::setup::install(&repo, rel, &exe, true, !no_hook)?;
+        for f in out["written"].as_array().into_iter().flatten() {
+            println!("   {} {}", sty.green("wrote"), f.as_str().unwrap_or(""));
+        }
+    }
+    let database = db::open_read_only(&store_s)?;
+    let mut c = database.connect()?;
+    let hot = queries::risk_hotspots(&mut c, 5)?;
+    println!("\n{}", render::render("hotspots", &hot));
+    println!("{}", sty.bold("Next:"));
+    println!("   repocortex query review --repo . --db {rel}          # before you commit");
+    println!("   repocortex query blast-radius <file> --db {rel}");
+    if !no_config {
+        println!("   open Claude Code here: the repocortex MCP tools are listed, and every Edit gets RepoCortex context");
+    }
+    println!("   add {} to .gitignore, or commit it to share the memory with your team", rel.split('/').next().unwrap_or(rel));
+    Ok(())
 }

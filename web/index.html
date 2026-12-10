@@ -18,7 +18,7 @@
         </div>
       </div>
       <div class="top-right">
-        <button id="play" class="play">▶ Play the 60-second story</button>
+        <button id="play" class="play">▶ Play the guided story</button>
         <div id="boot" class="boot">booting Relate WASM…</div>
       </div>
     </header>
@@ -47,6 +47,17 @@
             <input id="recall" type="text" value="is it safe to delete WAL files to save space?" spellcheck="false" />
             <button type="submit">Recall</button>
           </form>
+        </section>
+
+        <section>
+          <h2>Review a change <span class="hint">type a file, or shift-click nodes</span></h2>
+          <form id="review-form" class="row">
+            <input id="review-input" type="text" list="file-list" placeholder="add a changed file…" spellcheck="false" />
+            <button type="submit">Add</button>
+          </form>
+          <datalist id="file-list"></datalist>
+          <div id="chips" class="chips"></div>
+          <button id="review-run" class="primary wide">What did I forget?</button>
         </section>
 
         <section class="editor">

@@ -4,14 +4,22 @@
 
 ![60-second story mode: hotspots, blast radius, a hidden cross-crate trap, bi-temporal time travel and semantic recall, all running in Relate WASM](docs/img/story.gif)
 
-<sub>The web explorer's built-in **▶ Play the 60-second story** (`web/`, open with `?story=1`). Every frame is a real Cypher query executed by `@relate/relate-wasm` in the browser.</sub>
+<sub>The web explorer's built-in **▶ Play the guided story** (`web/`, open with `?story=1`). Every frame is a real Cypher query executed by `@relate/relate-wasm` in the browser.</sub>
 
 ### Try it in 60 seconds
 
 ```bash
 cargo build --release && ./target/release/repocortex demo     # narrated tour on the committed store
-cd web && npm install && npm run dev                           # open the URL, press "Play the story"
+cd web && npm install && npm run dev                           # open the URL, press "Play the guided story"
 ```
+
+### Use it on your own repo: one command
+
+```bash
+cd ~/code/your-repo && /path/to/repocortex init
+```
+
+`init` indexes the repository into `.repocortex/cortex.rl` (Rust, Python, TS/JS + git history, usually a few seconds), prints its risk hotspots, and wires it into Claude Code: an `mcpServers.repocortex` entry in `.mcp.json` and a pre-edit hook in `.claude/settings.json`. Existing servers, hooks and settings are merged, never overwritten, and rerunning it is idempotent. `--no-config` only indexes.
 
 ### The moment it pays off
 
@@ -175,7 +183,7 @@ printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol
 cd web && npm install && npm run dev        # or: npm run build && npx vite preview
 ```
 
-Open the printed URL and press **▶ Play the 60-second story** (or open `/?story=1`): a captioned, auto-advancing tour that runs each query live and zooms the graph to its result. Arrow keys step through it, Esc closes it. The page boots Relate in WebAssembly and hydrates the exported subgraph. It also offers four one-click presets (**Blast Radius**, **Hidden Co-Change Traps**, **Risk Hotspots**, **Bi-Temporal Agent Lessons**), a **time-travel slider** ("what did agents believe on date X", an as-of query on the bi-temporal fields), **semantic recall** (embedded in the browser, then `SEARCH … VECTOR INDEX` in WASM), and a free Cypher editor with timings. Click any file node for its symbols and active warnings; the camera zooms to its neighbourhood. `web/dist/` is a static site that deploys to GitHub Pages as-is (relative `base`).
+Open the printed URL and press **▶ Play the guided story** (or open `/?story=1`): a captioned, auto-advancing tour that runs each query live and zooms the graph to its result. Arrow keys step through it, Esc closes it. The page boots Relate in WebAssembly and hydrates the exported subgraph. It also offers four one-click presets (**Blast Radius**, **Hidden Co-Change Traps**, **Risk Hotspots**, **Bi-Temporal Agent Lessons**), a **review a change** panel (type files or shift-click nodes, then *What did I forget?*), a **time-travel slider** ("what did agents believe on date X", an as-of query on the bi-temporal fields), **semantic recall** (embedded in the browser, then `SEARCH … VECTOR INDEX` in WASM), and a free Cypher editor with timings. Click any file node for its symbols and active warnings; the camera zooms to its neighbourhood. `web/dist/` is a static site that deploys to GitHub Pages as-is (relative `base`).
 
 **5. Inspect the store with the official Relate CLI**
 
@@ -209,13 +217,14 @@ relate info --database data/relate-repo.rl
 | `src/indexer/mod.rs` | Parallel parse, Rust module resolution (`crate::`/`super::`/`self::`/workspace crate names → files), Python/JS import resolution, call resolution (qualifier → same file → imported file → globally unique), batched `UNWIND` writes in explicit transactions |
 | `src/indexer/git.rs` | `git log` → commits, authors, churn, `CO_CHANGED_WITH` (count ≥ 2, confidence = count / max(churn) ≥ 0.25, sweeping commits > 40 files ignored) |
 | `src/memory.rs` | Bi-temporal `record_lesson` / `lesson_history` |
+| `src/setup.rs` | `init`: merge the MCP server and the pre-edit hook into `.mcp.json` / `.claude/settings.json` |
 | `src/review.rs` | `review` (missing co-change partners of a change set) and the leave-one-out `backtest` |
 | `src/queries.rs` | `blast_radius`, `recall_lessons`, `risk_hotspots`, `why_coupled`, `timeline`, `search_symbols` |
 | `src/mcp.rs` | MCP server (protocol 2025-06-18, also accepts 2025-03-26 / 2024-11-05) |
 | `src/swarm.rs` | N-thread transactional writer bench + Cypher verification + latency percentiles |
 | `src/seed.rs` | Deterministic demo memory: 16 lessons by 4 simulated agents about real relatedb/relate files and symbols, with 4 later corrections (these are illustrative RepoCortex demo notes, not statements by the Relate maintainers) |
 | `src/export.rs` | Core-subgraph JSON export for the browser |
-| `tests/integration.rs` | 8 end-to-end tests on temp `.rl` files: real git fixture (Rust + Python + TS), supersession atomicity + rollback, all queries, MCP handler + stdio transport + shared-file lease behaviour, 4-thread swarm, export/compaction, review + backtest + the Claude Code hook binary |
+| `tests/integration.rs` | 9 end-to-end tests on temp `.rl` files: real git fixture (Rust + Python + TS), supersession atomicity + rollback, all queries, MCP handler + stdio transport + shared-file lease behaviour, 4-thread swarm, export/compaction, review + backtest + the Claude Code hook binary |
 | `web/` | Vite + TypeScript + `@relate/relate-wasm` explorer, hand-rolled canvas force graph, no other runtime deps |
 
 ### Notes and limits

@@ -457,6 +457,7 @@ function wireCanvas() {
   }, { passive: false });
   canvas.addEventListener("click", (e) => {
     const n = pick(e);
+    if (e.shiftKey && n?.kind === "file") { addToChange(n.id); reviewChange(); return; }
     if (!n) { highlight = null; highlightEdges = null; pulse = new Set(); return; }
     if (n.kind === "file") {
       setPreset(null);
@@ -599,6 +600,47 @@ ORDER BY slot`;
   $("asof-count").textContent = `${believedAt.size} beliefs`;
 }
 
+// ------------------------------------------------------------------ review a change
+
+const REVIEW_QUERY = `MATCH (f:File)-[r:CO_CHANGED_WITH]-(o:File)
+WHERE f.path IN $changed AND NOT o.path IN $changed
+WITH o, sum(r.confidence) AS score, max(r.count) AS together
+WITH o, score, together,
+     COUNT { (o)-[:IMPORTS]-(x:File) WHERE x.path IN $changed }
+   + COUNT { (o)-[:CONTAINS]->(:Symbol)-[:CALLS]-(:Symbol)<-[:CONTAINS]-(x:File)
+             WHERE x.path IN $changed } AS code_links
+OPTIONAL MATCH (l:Lesson)-[:APPLIES_TO]->(o) WHERE l.closedAt IS NULL
+RETURN CASE WHEN code_links = 0 THEN 'HIDDEN' ELSE 'linked' END AS status,
+       o.path AS forgot, l.summary AS agent_warning, l.id AS id
+ORDER BY status, score DESC, forgot LIMIT 15`;
+
+const changeSet: string[] = [BLAST_TARGET];
+
+function renderChips() {
+  $("chips").innerHTML = changeSet.map((p, i) => `<span class="chip" title="${esc(p)}"><span>${esc(p.split("/").slice(-2).join("/"))}</span><button data-i="${i}" title="Remove">✕</button></span>`).join("");
+  $("chips").querySelectorAll<HTMLButtonElement>("button").forEach((b) => b.addEventListener("click", () => { changeSet.splice(Number(b.dataset.i), 1); renderChips(); }));
+}
+
+function addToChange(path: string) {
+  if (byId.get(path)?.kind === "file" && !changeSet.includes(path)) changeSet.push(path);
+  renderChips();
+}
+
+function reviewChange() {
+  if (!changeSet.length) return;
+  setPreset(null);
+  const r = runInEditor(REVIEW_QUERY, "🧾 What did this change forget?",
+    `Co-change partners of your <b>${changeSet.length}</b> changed file(s) that are <b>not</b> in the change. <b>HIDDEN</b> ones have no IMPORTS or CALLS to any changed file: no compiler or static analysis will point you to them. Same check as <code>repocortex query review</code> and the MCP tool <code>review_changes</code>.`,
+    ["cochange", "applies"], { changed: changeSet });
+  if (!r.error) {
+    changeSet.forEach((p) => highlight?.add(p));
+    highlightEdges = new Set(edges.filter((e) => highlight!.has(e.a.id) && highlight!.has(e.b.id) && (e.kind === "applies" || changeSet.includes(e.a.id) || changeSet.includes(e.b.id))));
+    pulse = new Set(r.rows.filter((x) => x.status === "HIDDEN").map((x) => String(x.forgot)));
+    focusOn(highlight!);
+  }
+  return r;
+}
+
 // ------------------------------------------------------------------ story mode
 
 interface Step { title: string; text: string; ms: number; run: (token: number) => void }
@@ -666,6 +708,12 @@ const STEPS: Step[] = [
         focusOn(highlight!);
       }
     },
+  },
+  {
+    title: "Before committing: what did I forget?",
+    text: "The same check runs on a whole change set, here just scope/mod.rs. <b>HIDDEN</b> partners have no import or call to anything you touched, so no compiler, test or static analysis will point at them. Shift-click files to build your own change.",
+    ms: 8500,
+    run: () => { changeSet.splice(0, changeSet.length, BLAST_TARGET); renderChips(); reviewChange(); },
   },
   {
     title: "Memory that knows when it was wrong",
@@ -773,6 +821,16 @@ async function main() {
       recall($<HTMLInputElement>("recall").value);
     });
     $("play").addEventListener("click", playStory);
+    $("file-list").innerHTML = seed.files.map((f) => `<option value="${esc(f.path)}"></option>`).join("");
+    renderChips();
+    $("review-form").addEventListener("submit", (e) => {
+      e.preventDefault();
+      const inp = $<HTMLInputElement>("review-input");
+      const v = inp.value.trim();
+      const hit = byId.has(v) ? v : seed.files.map((f) => f.path).find((p) => p.endsWith(v));
+      if (hit) { addToChange(hit); inp.value = ""; }
+    });
+    $("review-run").addEventListener("click", reviewChange);
     document.addEventListener("keydown", (e) => {
       if (storyIdx < 0 || (e.target as HTMLElement).closest("textarea, input")) return;
       if (e.key === "ArrowRight") goStep(Math.min(STEPS.length - 1, storyIdx + 1));

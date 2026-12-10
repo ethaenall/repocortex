@@ -412,3 +412,28 @@ fn review_backtest_and_claude_code_hook() {
     assert_eq!(run(&json!({"tool_name": "Edit", "tool_input": {"file_path": "/elsewhere/README.md"}}).to_string()), "");
     assert_eq!(run("not json"), "");
 }
+
+#[test]
+fn init_config_merges_and_is_idempotent() {
+    let dir = tempfile::tempdir().unwrap();
+    let r = dir.path();
+    std::fs::create_dir_all(r.join(".claude")).unwrap();
+    std::fs::write(r.join(".claude/settings.json"), r#"{"model":"x","hooks":{"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"echo hi"}]}]}}"#).unwrap();
+    std::fs::write(r.join(".mcp.json"), r#"{"mcpServers":{"other":{"command":"o"}}}"#).unwrap();
+    for _ in 0..2 {
+        repocortex::setup::install(r, ".repocortex/cortex.rl", "/bin/repocortex", true, true).unwrap();
+    }
+    let s: Json = serde_json::from_str(&std::fs::read_to_string(r.join(".claude/settings.json")).unwrap()).unwrap();
+    assert_eq!(s["model"], "x");
+    let pre = s["hooks"]["PreToolUse"].as_array().unwrap();
+    assert_eq!(pre.len(), 2, "user hook kept, ours added once: {s}");
+    assert_eq!(pre[0]["hooks"][0]["command"], "echo hi");
+    assert!(pre[1]["hooks"][0]["command"].as_str().unwrap().contains("repocortex\" hook --db"));
+    let m: Json = serde_json::from_str(&std::fs::read_to_string(r.join(".mcp.json")).unwrap()).unwrap();
+    assert_eq!(m["mcpServers"]["other"]["command"], "o");
+    assert_eq!(m["mcpServers"]["repocortex"]["args"], json!(["mcp", "--db", "./.repocortex/cortex.rl"]));
+    // malformed config is reported, never overwritten
+    std::fs::write(r.join(".mcp.json"), "{oops").unwrap();
+    assert!(repocortex::setup::install(r, "x.rl", "/bin/repocortex", true, false).is_err());
+    assert_eq!(std::fs::read_to_string(r.join(".mcp.json")).unwrap(), "{oops");
+}
