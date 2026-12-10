@@ -9,5 +9,6 @@ pub mod mcp;
 pub mod memory;
 pub mod queries;
 pub mod render;
+pub mod review;
 pub mod seed;
 pub mod swarm;

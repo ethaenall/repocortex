@@ -5,7 +5,7 @@ use anyhow::Result;
 use clap::{Parser, Subcommand};
 use serde_json::{json, Value as Json};
 
-use repocortex::{db, export, indexer, mcp, memory, queries, render, seed, swarm};
+use repocortex::{db, export, indexer, mcp, memory, queries, render, review, seed, swarm};
 
 const DEFAULT_DB: &str = "data/relate-repo.rl";
 
@@ -68,6 +68,12 @@ enum Cmd {
     },
     /// Print the 256-dim embedding of TEXT (parity checks for the browser port)
     Embed { text: String },
+    /// Claude Code PreToolUse hook: reads the hook JSON on stdin and, before an
+    /// Edit/Write, injects blast radius, hidden traps and agent warnings as context
+    Hook {
+        #[arg(long, default_value = DEFAULT_DB)]
+        db: String,
+    },
     /// A guided tour of every capability against the store (read-only)
     Demo {
         #[arg(long, default_value = DEFAULT_DB)]
@@ -134,6 +140,27 @@ enum Query {
     },
     /// Run arbitrary Cypher (read-only)
     Cypher { statement: String },
+    /// What did this change forget? Co-change partners missing from a change set
+    Review {
+        /// Changed files (repo-relative). Omit to read them from git
+        files: Vec<String>,
+        /// Git revision range to diff (default: staged + unstaged changes vs HEAD)
+        #[arg(long)]
+        git: Option<String>,
+        /// Repository the paths are relative to
+        #[arg(long, default_value = ".")]
+        repo: PathBuf,
+    },
+    /// Leave-one-out backtest of co-change prediction on the indexed history
+    Backtest {
+        #[arg(long, default_value_t = 60)]
+        commits: usize,
+        #[arg(long, default_value_t = 5)]
+        k: usize,
+        /// Skip the newest N eligible commits (e.g. 60 = the tuning window)
+        #[arg(long, default_value_t = 0)]
+        skip: usize,
+    },
 }
 
 fn print(v: &Json) {
@@ -169,7 +196,7 @@ fn main() -> Result<()> {
                 Query::Stats => "stats", Query::BlastRadius { .. } => "blast", Query::Recall { .. } => "recall",
                 Query::Record { .. } => "record", Query::Hotspots { .. } => "hotspots", Query::History { .. } => "history",
                 Query::WhyCoupled { .. } => "why", Query::Timeline { .. } => "timeline", Query::Symbols { .. } => "symbols",
-                Query::Cypher { .. } => "cypher",
+                Query::Cypher { .. } => "cypher", Query::Review { .. } => "review", Query::Backtest { .. } => "backtest",
             };
             let write = matches!(q, Query::Record { .. });
             let database = if write { db::open(&path)? } else { db::open_read_only(&path)? };
@@ -190,6 +217,11 @@ fn main() -> Result<()> {
                 Query::WhyCoupled { a, b } => queries::why_coupled(&mut c, &a, &b)?,
                 Query::Timeline { file, limit } => queries::timeline(&mut c, &file, limit)?,
                 Query::Symbols { text, kind, limit } => queries::search_symbols(&mut c, &text, kind.as_deref(), limit)?,
+                Query::Review { files, git, repo } => {
+                    let files = if files.is_empty() { git_changed(&repo, git.as_deref())? } else { files };
+                    review::review(&mut c, &files)?
+                }
+                Query::Backtest { commits, k, skip } => review::backtest(&mut c, commits, k, skip)?,
                 Query::Cypher { statement } => {
                     let t = std::time::Instant::now();
                     let rows = db::rows(&mut c, &statement, Default::default())?;
@@ -230,6 +262,12 @@ fn main() -> Result<()> {
             print(&v["meta"]["exported"]);
         }
         Cmd::Demo { db: path } => demo(&path)?,
+        Cmd::Hook { db: path } => {
+            // A hook must never break the agent: any failure means "no extra context".
+            if let Ok(Some(out)) = hook(&path) {
+                println!("{out}");
+            }
+        }
         Cmd::Embed { text } => println!("{}", serde_json::to_string(&repocortex::embed::embed(&text))?),
     }
     Ok(())
@@ -250,11 +288,79 @@ fn demo(path: &str) -> Result<()> {
     println!("{}", render::render("blast", &queries::blast_radius(&mut c, &top, 2)?));
     h(4, "Recall what other agents learned (vector search + graph proximity)");
     println!("{}", render::render("recall", &queries::recall_lessons(&mut c, "is it safe to delete WAL files to save disk space?", None, 3)?));
-    h(5, "Bi-temporal audit trail: what did we believe, and when did it change?");
+    h(5, "Before committing: what did this change forget?");
+    println!("{}", render::render("review", &review::review(&mut c, std::slice::from_ref(&top))?));
+    h(6, "Does it actually work? Backtest on the last 60 real commits");
+    println!("{}", render::render("backtest", &review::backtest(&mut c, 60, 5, 0)?));
+    h(7, "Bi-temporal audit trail: what did we believe, and when did it change?");
     for r in db::rows(&mut c, "MATCH (n:Lesson)-[:SUPERSEDES]->(o:Lesson) RETURN o.summary AS before, n.summary AS now, n.agent_id AS agent, toString(o.closedAt) AS closedAt ORDER BY closedAt", Default::default())? {
         println!("  {} {}", sty.dim(&render::day(&r["closedAt"])), sty.magenta(r["agent"].as_str().unwrap_or("")));
         println!("    {} {}", sty.red("was"), render::trunc(r["before"].as_str().unwrap_or(""), 110));
         println!("    {} {}\n", sty.green("now"), render::trunc(r["now"].as_str().unwrap_or(""), 110));
     }
     Ok(())
+}
+
+/// Files changed in `repo`: a revision range, or the working tree + index vs HEAD.
+fn git_changed(repo: &std::path::Path, range: Option<&str>) -> Result<Vec<String>> {
+    let mut args = vec!["diff", "--name-only", "--no-renames"];
+    match range {
+        Some(r) => args.push(r),
+        None => args.push("HEAD"),
+    }
+    let out = std::process::Command::new("git").arg("-C").arg(repo).args(&args).output()?;
+    anyhow::ensure!(out.status.success(), "git diff failed: {}", String::from_utf8_lossy(&out.stderr));
+    Ok(String::from_utf8_lossy(&out.stdout).lines().filter(|l| !l.is_empty()).map(String::from).collect())
+}
+
+/// Claude Code PreToolUse hook body. Returns the JSON to print, or None for "nothing to add".
+fn hook(path: &str) -> Result<Option<String>> {
+    use std::io::Read;
+    let mut input = String::new();
+    io::stdin().read_to_string(&mut input)?;
+    let ev: Json = serde_json::from_str(&input)?;
+    let Some(file) = ev["tool_input"]["file_path"].as_str().or(ev["tool_input"]["path"].as_str()) else { return Ok(None) };
+    let database = db::open_read_only(path)?;
+    let mut c = database.connect()?;
+    // Map the absolute path the agent uses to a stored repo-relative path: the
+    // longest stored path that is a suffix of it.
+    let norm = file.replace('\\', "/");
+    let parts: Vec<&str> = norm.split('/').filter(|p| !p.is_empty()).collect();
+    let mut target = None;
+    for i in 0..parts.len() {
+        let cand = parts[i..].join("/");
+        if !db::rows(&mut c, "MATCH (f:File {path: $p}) RETURN f.path AS p", db::params(vec![("p", db::s(cand.as_str()))]))?.is_empty() {
+            target = Some(cand);
+            break;
+        }
+    }
+    let Some(target) = target else { return Ok(None) };
+    let br = queries::blast_radius(&mut c, &target, 2)?;
+    let own = db::rows(
+        &mut c,
+        "MATCH (l:Lesson)-[:APPLIES_TO]->(f:File {path: $p}) WHERE l.closedAt IS NULL RETURN l.severity AS severity, l.slot AS slot, l.summary AS summary",
+        db::params(vec![("p", db::s(target.as_str()))]),
+    )?;
+    let traps: Vec<&Json> = br["hidden_traps"].as_array().into_iter().flatten().take(4).collect();
+    let warnings: Vec<&Json> = br["warnings"].as_array().into_iter().flatten().take(4).collect();
+    let impacted = br["impacted_files"].as_i64().unwrap_or(0);
+    if own.is_empty() && traps.is_empty() && warnings.is_empty() && impacted < 10 {
+        return Ok(None);
+    }
+    let mut ctx = format!("RepoCortex context for {target}: {impacted} files depend on it or change with it.");
+    for l in &own {
+        ctx += &format!("\nAgent lesson on this file ({}, {}): {}", l["severity"].as_str().unwrap_or(""), l["slot"].as_str().unwrap_or(""), l["summary"].as_str().unwrap_or(""));
+    }
+    if !traps.is_empty() {
+        ctx += "\nFiles with no import or call link to it that git shows changing together with it (check whether they need the same change):";
+        for t in &traps {
+            ctx += &format!("\n- {} ({})", t["file"].as_str().unwrap_or(""), t["via"].as_array().and_then(|v| v.last()).and_then(Json::as_str).unwrap_or(""));
+        }
+    }
+    for w in warnings.iter().filter(|w| w["file"].as_str() != Some(target.as_str())) {
+        ctx += &format!("\nAgent lesson on impacted file {} ({}): {}", w["file"].as_str().unwrap_or(""), w["severity"].as_str().unwrap_or(""), w["summary"].as_str().unwrap_or(""));
+    }
+    Ok(Some(serde_json::to_string(&json!({
+        "hookSpecificOutput": {"hookEventName": "PreToolUse", "additionalContext": ctx}
+    }))?))
 }

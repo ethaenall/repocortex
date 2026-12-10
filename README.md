@@ -34,6 +34,37 @@ $ repocortex query blast-radius relate/relate-executor/src/exec/scope/mod.rs
 
 When that agent later learns something better, it records a correction. Relate closes the old belief and links `SUPERSEDES` in the same transaction, and the filtered vector index makes sure the outdated advice never comes back in recall.
 
+### Proof it works: a backtest on Relate's own history
+
+For each of the last 60 real commits, hide one changed file and ask "what did I forget?" from the rest. Co-change statistics are rebuilt only from commits *before* the one being tested, and the two ranking knobs were tuned on the 60 commits before that window, then frozen (`repocortex query backtest --skip 60` reproduces the tuning window).
+
+```text
+$ repocortex query backtest
+🎯 Backtest: "which file did I forget?" 60 commits · 532 leave-one-out trials · top-5
+  hide one file of each test commit, rank suggestions from the rest; co-change stats rebuilt only from earlier commits (commits > 40 files ignored); weights frozen on the preceding window; import graph from the current index
+
+  import graph only     20.9%  ████████
+  git co-change only    22.4%  █████████
+  RepoCortex (both)     29.5%  ████████████
+
+  1.41× the import graph alone at finding the forgotten file.
+
+  117 of the forgotten files had no import link to the rest of the commit; RepoCortex still recovered 15 of them.
+    e.g. commit 443dd00993 forgot relate/relate-core/src/static_input_types.rs
+    e.g. commit a599d401c7 forgot surfaces/relate-cli/src/clone_cmd.rs
+    e.g. commit 0a1ea410c7 forgot relate/relate-error/src/classification.rs
+    e.g. commit eb53139547 forgot surfaces/relate-cli/src/flags.rs
+  ⏱  254.28 ms on Relate
+```
+
+**1.41× the import graph** at putting the forgotten file in the top 5, and it finds files that no static analysis can see. The numbers are modest in absolute terms (one hidden file among up to 40, from a 250-commit shallow history), and they are measured honestly.
+
+### Three ways it reaches an agent
+
+- **Before an edit, automatically: a Claude Code hook.** `repocortex hook` reads the `PreToolUse` event for `Edit`/`Write` and returns `additionalContext`: what depends on the file, its hidden co-change partners and every active agent lesson. The agent sees it before it writes a line. Unknown files and bad input exit silently, so the hook can never break a session. Drop [`examples/claude-code-settings.json`](examples/claude-code-settings.json) into `.claude/settings.json`.
+- **Before a commit: `repocortex query review`.** It diffs the working tree (or `--git A..B`, or explicit files) and lists co-change partners missing from the change, hidden ones first, plus warnings and a verdict (`OK` / `CHECK` / `REVIEW`). The same check is the MCP tool `review_changes`.
+- **Any time, on demand: 8 MCP tools** over stdio (below).
+
 ### At a glance
 
 The committed store [`data/relate-repo.rl`](data/relate-repo.rl) indexes **relatedb/relate itself** (the last 250 commits):
@@ -103,7 +134,9 @@ You need Rust (the pinned `rust-toolchain.toml` makes `rustup` fetch 1.99.1, whi
 ```bash
 git clone <this repo> repocortex && cd repocortex
 cargo build --release
-./target/release/repocortex demo                                   # narrated 5-step tour
+./target/release/repocortex demo                                   # narrated 7-step tour
+./target/release/repocortex query review relate/relate-executor/src/exec/scope/mod.rs   # what would this change forget?
+./target/release/repocortex query backtest                         # held-out accuracy on real history
 # every query prints readable tables; add --json for the raw structured result
 ./target/release/repocortex query blast-radius relate/relate-storage/src/wal.rs
 ./target/release/repocortex query recall "is it safe to delete WAL files to save space?" --file relate/relate-storage/src/wal.rs
@@ -122,7 +155,7 @@ cargo build --release
     "relate-readonly": { "command": "relate", "args": ["serve", "--mcp", "stdio", "--database", "./data/relate-repo.rl", "--read-only"] } } }
 ```
 
-`repocortex` exposes `blast_radius`, `recall_lessons`, `record_lesson`, `risk_hotspots`, `lesson_history`, `why_coupled` and `search_symbols`: JSON-RPC 2.0 over stdio, `structuredContent` results, all logs on stderr. `relate-readonly` gives raw `read_cypher`/`get_schema` over the same file. Both read through read-only opens, so they run side by side. A `.rl` bundle allows only one writer and no concurrent readers, so `record_lesson` takes the writer lease for that one call. If another process holds the file, the tool returns a clear `isError` result explaining it.
+`repocortex` exposes `blast_radius`, `recall_lessons`, `record_lesson`, `review_changes`, `risk_hotspots`, `lesson_history`, `why_coupled` and `search_symbols`: JSON-RPC 2.0 over stdio, `structuredContent` results, all logs on stderr. `relate-readonly` gives raw `read_cypher`/`get_schema` over the same file. Both read through read-only opens, so they run side by side. A `.rl` bundle allows only one writer and no concurrent readers, so `record_lesson` takes the writer lease for that one call. If another process holds the file, the tool returns a clear `isError` result explaining it.
 
 ```bash
 printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}' \
@@ -176,12 +209,13 @@ relate info --database data/relate-repo.rl
 | `src/indexer/mod.rs` | Parallel parse, Rust module resolution (`crate::`/`super::`/`self::`/workspace crate names → files), Python/JS import resolution, call resolution (qualifier → same file → imported file → globally unique), batched `UNWIND` writes in explicit transactions |
 | `src/indexer/git.rs` | `git log` → commits, authors, churn, `CO_CHANGED_WITH` (count ≥ 2, confidence = count / max(churn) ≥ 0.25, sweeping commits > 40 files ignored) |
 | `src/memory.rs` | Bi-temporal `record_lesson` / `lesson_history` |
+| `src/review.rs` | `review` (missing co-change partners of a change set) and the leave-one-out `backtest` |
 | `src/queries.rs` | `blast_radius`, `recall_lessons`, `risk_hotspots`, `why_coupled`, `timeline`, `search_symbols` |
 | `src/mcp.rs` | MCP server (protocol 2025-06-18, also accepts 2025-03-26 / 2024-11-05) |
 | `src/swarm.rs` | N-thread transactional writer bench + Cypher verification + latency percentiles |
 | `src/seed.rs` | Deterministic demo memory: 16 lessons by 4 simulated agents about real relatedb/relate files and symbols, with 4 later corrections (these are illustrative RepoCortex demo notes, not statements by the Relate maintainers) |
 | `src/export.rs` | Core-subgraph JSON export for the browser |
-| `tests/integration.rs` | 7 end-to-end tests on temp `.rl` files: real git fixture (Rust + Python + TS), supersession atomicity + rollback, all queries, MCP handler + stdio transport + shared-file lease behaviour, 4-thread swarm, export/compaction |
+| `tests/integration.rs` | 8 end-to-end tests on temp `.rl` files: real git fixture (Rust + Python + TS), supersession atomicity + rollback, all queries, MCP handler + stdio transport + shared-file lease behaviour, 4-thread swarm, export/compaction, review + backtest + the Claude Code hook binary |
 | `web/` | Vite + TypeScript + `@relate/relate-wasm` explorer, hand-rolled canvas force graph, no other runtime deps |
 
 ### Notes and limits

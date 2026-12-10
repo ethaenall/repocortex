@@ -203,6 +203,68 @@ pub fn render(kind: &str, v: &Json) -> String {
                 o.push('\n');
             }
         }
+        "review" => {
+            let verdict = st(&v["verdict"]);
+            let badge = match verdict.as_str() {
+                "OK" => s.green(&s.bold(" ✔ OK ")),
+                "CHECK" => s.yellow(&s.bold(" ● CHECK ")),
+                _ => s.red(&s.bold(" ⚠ REVIEW ")),
+            };
+            o += &format!("{} {}  {} files changed · {} direct dependents\n", s.bold("🧾 Change review"), badge, v["files"].as_array().map_or(0, |a| a.len()), st(&v["direct_dependents"]));
+            for f in v["files"].as_array().into_iter().flatten() {
+                o += &format!("    {} {}\n", s.dim("changed"), st(f));
+            }
+            if let Some(u) = v["unknown_files"].as_array().filter(|a| !a.is_empty()) {
+                o += &s.dim(&format!("    ({} file(s) not in the index: {})\n", u.len(), trunc(&st(&Json::Array(u.clone())), 80)));
+            }
+            let all: Vec<&Json> = v["likely_missing"].as_array().into_iter().flatten().filter(|r| r["score"].as_f64().unwrap_or(0.0) >= 0.25).collect();
+            let hidden: Vec<&Json> = all.iter().copied().filter(|r| r["hidden"] == Json::Bool(true)).take(8).collect();
+            let linked: Vec<&Json> = all.iter().copied().filter(|r| r["hidden"] != Json::Bool(true)).take(6).collect();
+            let rows = |xs: &[&Json]| -> Vec<Vec<String>> {
+                xs.iter().map(|r| vec![st(&r["file"]), st(&r["score"]), format!("{}x", st(&r["commits"]))]).collect()
+            };
+            if !hidden.is_empty() {
+                o += &format!("\n  {}\n", s.red(&s.bold("⚠ Easy to forget: git shows these changing with this code, but NO import or call links them")));
+                o += &table(&s, &["file", "score", "together"], &rows(&hidden), &[72, 6, 8]);
+            }
+            if !linked.is_empty() {
+                o += &format!("\n  {}\n", s.yellow("Also usually changes with it (linked in code, so a compiler or test may catch these)"));
+                o += &table(&s, &["file", "score", "together"], &rows(&linked), &[72, 6, 8]);
+            }
+            if all.is_empty() {
+                o += &format!("\n  {}\n", s.green("No co-change partner is missing."));
+            }
+            if let Some(ws) = v["warnings"].as_array().filter(|a| !a.is_empty()) {
+                o += &format!("\n  {}\n", s.bold("🧠 Agent warnings on the change and its partners"));
+                for w in ws {
+                    o += &format!("    {} {}  {}\n", sev(&s, &w["severity"]), s.magenta(&st(&w["slot"])), st(&w["file"]));
+                    o += &wrap(&st(&w["summary"]), 88, "             ");
+                }
+            }
+        }
+        "backtest" => {
+            let r = &v["recall_at_k"];
+            o += &format!("{} {} commits · {} leave-one-out trials · top-{}\n", s.bold("🎯 Backtest: \"which file did I forget?\""), st(&v["test_commits"]), st(&v["trials"]), st(&v["k"]));
+            o += &s.dim(&format!("  {}\n\n", st(&v["method"])));
+            let bar = |p: f64| "█".repeat((p / 2.5).round() as usize);
+            for (name, key) in [("import graph only", "imports_only"), ("git co-change only", "cochange_only"), ("RepoCortex (both)", "repocortex")] {
+                let p = r[key].as_f64().unwrap_or(0.0);
+                let line = format!("  {:<20} {:>5.1}%  {}", name, p, bar(p));
+                o += &(if key == "repocortex" { s.green(&s.bold(&line)) } else { line });
+                o.push('\n');
+            }
+            let (base, ours) = (r["imports_only"].as_f64().unwrap_or(0.0), r["repocortex"].as_f64().unwrap_or(0.0));
+            if base > 0.0 {
+                o += &format!("\n  {} the import graph alone at finding the forgotten file.\n", s.green(&s.bold(&format!("{:.2}×", ours / base))));
+            }
+            o += &format!(
+                "\n  {} of the forgotten files had {} import link to the rest of the commit; RepoCortex still recovered {} of them.\n",
+                s.bold(&st(&v["invisible_to_imports"])), s.bold("no"), s.green(&s.bold(&st(&v["caught_although_invisible"])))
+            );
+            for e in v["examples"].as_array().into_iter().flatten().take(4) {
+                o += &s.dim(&format!("    e.g. commit {} forgot {}\n", st(&e["commit"]), st(&e["forgot"])));
+            }
+        }
         "why" => {
             o += &format!("{} {} ⇄ {}\n", s.bold("🔗 Why coupled:"), s.cyan(&st(&v["a"])), s.cyan(&st(&v["b"])));
             if v["edge"].is_object() {

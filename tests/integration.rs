@@ -360,3 +360,55 @@ fn export_and_compaction_roundtrip() {
     assert!(seed["imports"].as_array().unwrap().iter().any(|e| e["a"] == "src/commit.rs" && e["b"] == "src/wal.rs"));
     assert!(seed["meta"]["full_store"]["nodes"].as_i64().unwrap() > 20);
 }
+
+#[test]
+fn review_backtest_and_claude_code_hook() {
+    let (repo, _out, path) = indexed();
+    {
+        let database = db::open(&path).unwrap();
+        let mut c = database.connect().unwrap();
+        memory::record_lesson(&mut c, &lesson("agent-a", "src/checkpoint.rs", "ckpt.layout", "checkpoint layout must match the WAL format version")).unwrap();
+
+        // touching wal.rs alone forgets checkpoint.rs, which nothing in the code links to it
+        let r = repocortex::review::review(&mut c, &["src/wal.rs".into(), "nope.txt".into()]).unwrap();
+        assert_eq!(r["verdict"], "REVIEW", "{r}");
+        assert_eq!(r["unknown_files"], json!(["nope.txt"]));
+        let miss = &r["likely_missing"][0];
+        assert_eq!(miss["file"], "src/checkpoint.rs");
+        assert_eq!(miss["hidden"], true);
+        assert_eq!(r["warnings"][0]["slot"], "ckpt.layout");
+        assert_eq!(r["direct_dependents"], 2, "commit.rs and lib.rs import wal.rs: {r}");
+        // changing both together leaves nothing hidden behind
+        let ok = repocortex::review::review(&mut c, &["src/wal.rs".into(), "src/checkpoint.rs".into()]).unwrap();
+        assert_eq!(ok["hidden_missing"], 0, "{ok}");
+
+        let bt = repocortex::review::backtest(&mut c, 10, 5, 0).unwrap();
+        assert!(bt["trials"].as_u64().unwrap() >= 4, "{bt}");
+        assert!(bt["recall_at_k"]["repocortex"].as_f64().unwrap() > 0.0, "{bt}");
+        database.checkpoint().unwrap();
+    }
+
+    let bin = env!("CARGO_BIN_EXE_repocortex");
+    let run = |input: &str| {
+        use std::io::Write;
+        let mut child = Command::new(bin)
+            .args(["hook", "--db", &path])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        child.stdin.take().unwrap().write_all(input.as_bytes()).unwrap();
+        let out = child.wait_with_output().unwrap();
+        assert!(out.status.success());
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let abs = repo.path().join("src/wal.rs");
+    let out = run(&json!({"hook_event_name": "PreToolUse", "tool_name": "Edit", "tool_input": {"file_path": abs}}).to_string());
+    let v: Json = serde_json::from_str(&out).unwrap();
+    let ctx = v["hookSpecificOutput"]["additionalContext"].as_str().unwrap();
+    assert_eq!(v["hookSpecificOutput"]["hookEventName"], "PreToolUse");
+    assert!(ctx.contains("src/checkpoint.rs") && ctx.contains("checkpoint layout must match"), "{ctx}");
+    // unknown file, or garbage input: silent success, never a broken agent
+    assert_eq!(run(&json!({"tool_name": "Edit", "tool_input": {"file_path": "/elsewhere/README.md"}}).to_string()), "");
+    assert_eq!(run("not json"), "");
+}

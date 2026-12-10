@@ -43,9 +43,13 @@ relate --database data/relate-repo.rl "MATCH (n) RETURN labels(n), count(*) ORDE
 
 > "Four agent threads hammer the same hot files. Relate returns typed write-write conflicts. We roll back and retry: zero lost writes, never more than one active belief per slot, and 20-microsecond reads."
 
-**1:02–1:12 · MCP** (show `.mcp.json`, then Claude Code calling `blast_radius`)
+**1:02–1:12 · It reaches the agent, and it works**
 
-> "It's an MCP server: blast_radius, recall_lessons, record_lesson and four more. Relate's own read-only MCP server shares the same file."
+```bash
+./target/release/repocortex query backtest | head -9
+```
+
+> "It's an MCP server with eight tools, and a Claude Code hook that drops these warnings into the agent's context before every edit. Does it help? On Relate's last 60 real commits, hide one changed file: RepoCortex finds it 1.41 times as often as the import graph, with weights frozen on earlier history."
 
 **1:12–1:35 · Browser** (switch to the browser tab, press **▶ Play the 60-second story**)
 

@@ -90,6 +90,14 @@ pub fn tool_definitions() -> Json {
             }, "required": ["a", "b"], "additionalProperties": false}
         },
         {
+            "name": "review_changes",
+            "title": "What did I forget to change?",
+            "description": "Review a change set before committing: co-change partners of the given files that are NOT in the change (flagging hidden ones with no import or call link), direct dependents, and every active agent warning on the change or its partners. Verdict OK / CHECK / REVIEW.",
+            "inputSchema": {"type": "object", "properties": {
+                "files": {"type": "array", "items": {"type": "string"}, "minItems": 1, "description": "Repo-relative paths of the files you changed"}
+            }, "required": ["files"], "additionalProperties": false}
+        },
+        {
             "name": "search_symbols",
             "title": "Semantic symbol search",
             "description": "Find functions, methods, structs and traits by meaning using the Symbol vector index (pure-Rust 256-dim code embeddings, no API key).",
@@ -137,6 +145,17 @@ pub fn call_tool(conn: &mut Connection, name: &str, args: &Json) -> Result<Json>
         "risk_hotspots" => queries::risk_hotspots(conn, arg_usize(args, "limit", 10)),
         "lesson_history" => queries::lesson_history(conn, arg_str(args, "file_path")?),
         "why_coupled" => queries::why_coupled(conn, arg_str(args, "a")?, arg_str(args, "b")?),
+        "review_changes" => {
+            let files: Vec<String> = args
+                .get("files")
+                .and_then(Json::as_array)
+                .map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect())
+                .unwrap_or_default();
+            if files.is_empty() {
+                return Err(anyhow!("missing required argument 'files'"));
+            }
+            crate::review::review(conn, &files)
+        }
         "search_symbols" => queries::search_symbols(
             conn,
             arg_str(args, "query")?,

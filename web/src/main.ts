@@ -698,7 +698,7 @@ const STEPS: Step[] = [
   },
   {
     title: "Your turn",
-    text: "Full audit trail of what every agent believed, and who corrected it. The same graph is behind an <b>MCP server</b> any coding agent can call, and concurrent agents never lose a write. Edit the Cypher on the left, click any file, or drag the time slider.",
+    text: "Full audit trail of what every agent believed, and who corrected it. The same graph powers an <b>MCP server</b> and a <b>Claude Code hook</b> that warns before every edit. Backtested on Relate's last 60 commits, it finds the file you forgot <b>1.41×</b> as often as the import graph. Now edit the Cypher, click a file, or drag the slider.",
     ms: 0,
     run: () => runPreset("lessons"),
   },
