@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 use std::time::Instant;
 
-use anyhow::{bail, Result};
+use anyhow::{anyhow, bail, Result};
 use relate::Connection;
 use serde_json::{json, Value as Json};
 
@@ -15,17 +15,40 @@ fn ms(t: Instant) -> f64 {
     (t.elapsed().as_secs_f64() * 1e6).round() / 1e3
 }
 
-fn require_file(conn: &mut Connection, path: &str) -> Result<()> {
-    let r = conn.query_with_params("MATCH (f:File {path: $p}) RETURN count(f) AS n", params(vec![("p", s(path))]))?;
-    if r.rows.first().and_then(|r| r[0].as_int()).unwrap_or(0) == 0 {
-        let hint = db::rows(
-            conn,
-            "MATCH (f:File) WHERE f.path ENDS WITH $p RETURN f.path AS path ORDER BY f.churn_count DESC LIMIT 5",
-            params(vec![("p", s(path.rsplit('/').next().unwrap_or(path)))]),
-        )?;
-        bail!("unknown file '{path}'. Did you mean: {}", hint.iter().filter_map(|h| h["path"].as_str()).collect::<Vec<_>>().join(", "));
+/// Normalize a user-supplied repo-relative path: trim whitespace, turn
+/// Windows separators into `/` and strip any leading `./`.
+pub fn normalize_path(path: &str) -> String {
+    let mut p = path.trim().replace('\\', "/");
+    while let Some(rest) = p.strip_prefix("./") {
+        p = rest.trim_start_matches('/').to_string();
     }
-    Ok(())
+    p
+}
+
+/// Resolve a file argument to an indexed `File` path (normalized), or fail
+/// with up to 5 suggestions whose path ends with the same file name.
+fn require_file(conn: &mut Connection, path: &str) -> Result<String> {
+    let path = normalize_path(path);
+    let r = conn.query_with_params("MATCH (f:File {path: $p}) RETURN count(f) AS n", params(vec![("p", s(&path))]))?;
+    if r.rows.first().and_then(|r| r[0].as_int()).unwrap_or(0) == 0 {
+        let name = path.rsplit('/').next().unwrap_or(&path).to_string();
+        let hint = if name.is_empty() {
+            Vec::new()
+        } else {
+            db::rows(
+                conn,
+                "MATCH (f:File) WHERE f.path = $name OR f.path ENDS WITH $suffix \
+                 RETURN f.path AS path ORDER BY f.churn_count DESC, path LIMIT 5",
+                params(vec![("name", s(&name)), ("suffix", s(format!("/{name}")))]),
+            )?
+        };
+        let hint: Vec<&str> = hint.iter().filter_map(|h| h["path"].as_str()).collect();
+        if hint.is_empty() {
+            bail!("unknown file '{path}' (not in the indexed topology)");
+        }
+        bail!("unknown file '{path}'. Did you mean: {}", hint.join(", "));
+    }
+    Ok(path)
 }
 
 /// blast_radius (core query 1): who breaks if `target` changes?
@@ -37,7 +60,7 @@ fn require_file(conn: &mut Connection, path: &str) -> Result<()> {
 /// * memory: active `Lesson` warnings on any impacted file
 pub fn blast_radius(conn: &mut Connection, target: &str, depth: u32) -> Result<Json> {
     let t = Instant::now();
-    require_file(conn, target)?;
+    let target = &require_file(conn, target)?;
     let depth = depth.clamp(1, 4);
     let p = || params(vec![("path", s(target))]);
 
@@ -150,31 +173,121 @@ pub fn blast_radius(conn: &mut Connection, target: &str, depth: u32) -> Result<J
     }))
 }
 
+/// Relevance floor for [`recall_lessons`]: hits whose raw vector score is
+/// below this are dropped before graph re-ranking.
+///
+/// Relate's cosine vector index reports `score = (1 + cos) / 2` in `[0, 1]`
+/// (an unrelated query still scores ~0.5), so the floor lives on that scale:
+/// 0.575 is cosine 0.15. Measured on the RepoCortex store, the best hit for
+/// every on-topic question scores >= 0.60 while off-topic queries ("banana
+/// smoothie recipe", "kubernetes helm chart", "the quick brown fox") top out
+/// at 0.556. A floor of 0.35 on this scale would be cosine -0.30 and filter
+/// nothing; 0.35 on the cosine scale would drop legitimate answers (0.335).
+pub const MIN_SCORE: f64 = 0.575;
+
+/// Queries shorter than this (after trimming) are refused by recall.
+pub const MIN_QUERY_CHARS: usize = 3;
+
+/// Parse and validate an `as_of` instant (ISO date `2025-06-01`, meaning
+/// 00:00:00Z that day, or an ISO datetime with optional offset). Returns the
+/// canonical ISO string as Relate's `datetime()` prints it.
+pub fn parse_as_of(conn: &mut Connection, as_of: &str) -> Result<String> {
+    let a = as_of.trim();
+    let shape = a.len() >= 10
+        && a.as_bytes()[..10].iter().enumerate().all(|(i, b)| if i == 4 || i == 7 { *b == b'-' } else { b.is_ascii_digit() })
+        && (a.len() == 10 || matches!(a.as_bytes()[10], b'T' | b't' | b' '));
+    if !shape {
+        bail!("invalid as_of '{as_of}': expected an ISO date (2025-06-01) or datetime (2025-06-01T12:00:00Z)");
+    }
+    let a = a.replacen(' ', "T", 1);
+    let r = db::rows(conn, "RETURN toString(datetime($a)) AS t", params(vec![("a", s(&a))]))
+        .map_err(|e| anyhow!("invalid as_of '{as_of}': {e:#}"))?;
+    r.first()
+        .and_then(|r| r["t"].as_str().map(String::from))
+        .ok_or_else(|| anyhow!("invalid as_of '{as_of}'"))
+}
+
 /// recall_lessons (core query 2): native filtered vector search over ACTIVE lessons
 /// (`WHERE l.closedAt IS NULL` inside the index scan), re-ranked by graph
-/// proximity to `target_file`.
+/// proximity to `target_file`. Hits scoring below [`MIN_SCORE`] are dropped.
 pub fn recall_lessons(conn: &mut Connection, query: &str, target_file: Option<&str>, limit: usize) -> Result<Json> {
+    recall_lessons_as_of(conn, query, target_file, limit, None, None)
+}
+
+/// [`recall_lessons`] with bi-temporal time travel and an optional floor.
+///
+/// * `as_of = None`: the lessons active now. The `closedAt IS NULL` filter
+///   runs inside the vector index scan (superseded beliefs never consume k).
+/// * `as_of = Some(t)`: the lessons an agent would have recalled at `t`:
+///   `recordedAt <= t AND (closedAt IS NULL OR closedAt > t)`. That predicate
+///   cannot be pushed into the index (the index pre-filter only takes the
+///   indexed `closedAt` column with simple comparisons), so the scan runs
+///   unfiltered with k = every lesson in the store (exact, up to 5000) and
+///   the transaction-time filter is applied in Cypher right after `SEARCH`.
+/// * `min_score = None` uses [`MIN_SCORE`].
+pub fn recall_lessons_as_of(
+    conn: &mut Connection,
+    query: &str,
+    target_file: Option<&str>,
+    limit: usize,
+    as_of: Option<&str>,
+    min_score: Option<f64>,
+) -> Result<Json> {
     let t = Instant::now();
     let limit = limit.clamp(1, 50);
-    let q = embed::embed(query);
-    let hits = db::rows(
-        conn,
-        "MATCH (l:Lesson) \
-         SEARCH l IN (VECTOR INDEX lesson_embedding FOR vector($q, 256, FLOAT32) WHERE l.closedAt IS NULL LIMIT $k) \
-         SCORE AS score \
-         MATCH (l)-[:APPLIES_TO]->(f:File) \
+    let min_score = min_score.unwrap_or(MIN_SCORE);
+    let trimmed = query.trim();
+    if trimmed.chars().count() < MIN_QUERY_CHARS {
+        bail!("recall query too short: give at least {MIN_QUERY_CHARS} characters describing the task or problem");
+    }
+    let q = embed::embed(trimmed);
+    if q.iter().all(|x| *x == 0.0) || q == embed::embed("") {
+        bail!("recall query '{trimmed}' has no searchable words (its embedding is constant); describe the task or problem in words");
+    }
+    let target_file = target_file.map(normalize_path).filter(|f| !f.is_empty());
+    let as_of = as_of.map(str::trim).filter(|a| !a.is_empty()).map(|a| parse_as_of(conn, a)).transpose()?;
+    const RETURN: &str = "MATCH (l)-[:APPLIES_TO]->(f:File) \
          OPTIONAL MATCH (l)-[:FROM]->(e:Episode) \
          RETURN l.id AS id, l.slot AS slot, l.summary AS summary, l.severity AS severity, \
                 l.error_type AS error_type, f.path AS file, e.agent_id AS agent, \
-                toString(l.recordedAt) AS recordedAt, score \
-         ORDER BY score DESC",
-        params(vec![("q", floats(&q)), ("k", i((limit * 4) as i64))]),
-    )?;
+                toString(l.recordedAt) AS recordedAt, toString(l.closedAt) AS closedAt, score \
+         ORDER BY score DESC";
+    let hits = match &as_of {
+        None => db::rows(
+            conn,
+            &format!(
+                "MATCH (l:Lesson) \
+                 SEARCH l IN (VECTOR INDEX lesson_embedding FOR vector($q, 256, FLOAT32) WHERE l.closedAt IS NULL LIMIT $k) \
+                 SCORE AS score WITH l, score WHERE score >= $min {RETURN}"
+            ),
+            params(vec![("q", floats(&q)), ("k", i((limit * 4) as i64)), ("min", db::f(min_score))]),
+        )?,
+        Some(at) => {
+            let total = db::scalar_i64(conn, "MATCH (l:Lesson) RETURN count(l) AS n")?;
+            let k = (total.clamp(1, 5000) as usize).max(limit * 4);
+            db::rows(
+                conn,
+                &format!(
+                    "MATCH (l:Lesson) \
+                     SEARCH l IN (VECTOR INDEX lesson_embedding FOR vector($q, 256, FLOAT32) LIMIT $k) \
+                     SCORE AS score \
+                     WITH l, score WHERE score >= $min AND l.recordedAt <= datetime($at) \
+                          AND (l.closedAt IS NULL OR l.closedAt > datetime($at)) {RETURN}"
+                ),
+                params(vec![
+                    ("q", floats(&q)),
+                    ("k", i(k as i64)),
+                    ("min", db::f(min_score)),
+                    ("at", s(at)),
+                ]),
+            )?
+        }
+    };
     let mut out = Vec::new();
     for mut h in hits {
         let score = h["score"].as_f64().unwrap_or(0.0);
         let mut hops: Option<i64> = None;
-        if let Some(tf) = target_file {
+        if let Some(tf) = target_file.as_deref() {
             let file = h["file"].as_str().unwrap_or_default().to_string();
             if file == tf {
                 hops = Some(0);
@@ -194,17 +307,34 @@ pub fn recall_lessons(conn: &mut Connection, query: &str, target_file: Option<&s
         };
         h["graph_hops"] = json!(hops);
         h["final_score"] = json!(((score + boost) * 1e4).round() / 1e4);
+        if as_of.is_none() {
+            if let Some(o) = h.as_object_mut() {
+                o.remove("closedAt");
+            }
+        }
         out.push(h);
     }
-    out.sort_by(|a, b| b["final_score"].as_f64().partial_cmp(&a["final_score"].as_f64()).unwrap());
+    out.sort_by(|a, b| {
+        b["final_score"].as_f64().partial_cmp(&a["final_score"].as_f64()).unwrap_or(std::cmp::Ordering::Equal)
+    });
     out.truncate(limit);
-    Ok(json!({"query": query, "target_file": target_file, "results": out, "elapsed_ms": ms(t)}))
+    Ok(json!({
+        "query": query,
+        "target_file": target_file,
+        "as_of": as_of,
+        "min_score": min_score,
+        "results": out,
+        "elapsed_ms": ms(t),
+    }))
 }
 
 /// risk_hotspots (core query 4): composite of churn, structural + behavioural fan-in,
 /// co-change coupling and active agent warnings.
 pub fn risk_hotspots(conn: &mut Connection, limit: usize) -> Result<Json> {
     let t = Instant::now();
+    if limit == 0 {
+        return Ok(json!({"hotspots": [], "elapsed_ms": ms(t)}));
+    }
     let rows = db::rows(
         conn,
         "MATCH (f:File) \
@@ -222,9 +352,12 @@ pub fn risk_hotspots(conn: &mut Connection, limit: usize) -> Result<Json> {
     Ok(json!({"hotspots": rows, "elapsed_ms": ms(t)}))
 }
 
-/// why_coupled: the commits that explain a co-change edge.
+/// why_coupled: the commits that explain a co-change edge. Both files must
+/// be indexed; an uncoupled pair answers with `edge: null` and a `note`.
 pub fn why_coupled(conn: &mut Connection, a: &str, b: &str) -> Result<Json> {
     let t = Instant::now();
+    let a = &require_file(conn, a)?;
+    let b = &require_file(conn, b)?;
     let edge = db::rows(
         conn,
         "MATCH (:File {path: $a})-[r:CO_CHANGED_WITH]-(:File {path: $b}) RETURN r.count AS count, r.confidence AS confidence",
@@ -239,13 +372,26 @@ pub fn why_coupled(conn: &mut Connection, a: &str, b: &str) -> Result<Json> {
          ORDER BY timestamp DESC LIMIT 20",
         params(vec![("a", s(a)), ("b", s(b))]),
     )?;
-    Ok(json!({"a": a, "b": b, "edge": edge.first(), "shared_commits": commits, "elapsed_ms": ms(t)}))
+    let mut out = json!({"a": a, "b": b, "edge": edge.first(), "shared_commits": commits, "elapsed_ms": ms(t)});
+    if edge.is_empty() {
+        out["note"] = json!(if a == b {
+            "Both arguments name the same file".to_string()
+        } else if commits.is_empty() {
+            "No CO_CHANGED_WITH edge between these files: no indexed commit modified both".to_string()
+        } else {
+            format!(
+                "No CO_CHANGED_WITH edge between these files: {} shared commit(s) fall below the coupling threshold",
+                commits.len()
+            )
+        });
+    }
+    Ok(out)
 }
 
 /// timeline: recent commits + agent episodes touching a file.
 pub fn timeline(conn: &mut Connection, path: &str, limit: usize) -> Result<Json> {
     let t = Instant::now();
-    require_file(conn, path)?;
+    let path = &require_file(conn, path)?;
     let commits = db::rows(
         conn,
         "MATCH (a:Author)-[:AUTHORED]->(c:Commit)-[:MODIFIED]->(:File {path: $p}) \
@@ -290,10 +436,66 @@ pub fn search_symbols(conn: &mut Connection, query: &str, kind: Option<&str>, li
     Ok(json!({"query": query, "results": rows, "elapsed_ms": ms(t)}))
 }
 
+/// Bi-temporal lesson history of a file (every version, grouped by slot).
 pub fn lesson_history(conn: &mut Connection, path: &str) -> Result<Json> {
+    lesson_history_as_of(conn, path, None)
+}
+
+/// [`lesson_history`] as the store knew it at `as_of` (transaction time):
+/// only versions with `recordedAt <= as_of`; a version counts as `active`
+/// when it was not yet closed at `as_of` (`closedAt IS NULL OR closedAt >
+/// as_of`), and closures / supersessions recorded later are hidden
+/// (`closedAt`, `validTo`, `superseded_by` read as they did then).
+/// `active_now` still reports today's state.
+pub fn lesson_history_as_of(conn: &mut Connection, path: &str, as_of: Option<&str>) -> Result<Json> {
     let t = Instant::now();
-    require_file(conn, path)?;
-    let mut h = memory::lesson_history(conn, path)?;
+    let path = require_file(conn, path)?;
+    let as_of = as_of.map(str::trim).filter(|a| !a.is_empty()).map(|a| parse_as_of(conn, a)).transpose()?;
+    let mut h = match &as_of {
+        None => memory::lesson_history(conn, &path)?,
+        Some(at) => history_at(conn, &path, at)?,
+    };
+    if as_of.is_some() {
+        h["as_of"] = json!(as_of);
+    }
     h["elapsed_ms"] = json!(ms(t));
     Ok(h)
+}
+
+fn history_at(conn: &mut Connection, path: &str, at: &str) -> Result<Json> {
+    let rows = db::rows(
+        conn,
+        "MATCH (l:Lesson)-[:APPLIES_TO]->(f:File {path: $path}) WHERE l.recordedAt <= datetime($at) \
+         OPTIONAL MATCH (l)-[:FROM]->(e:Episode) \
+         OPTIONAL MATCH (l)-[:SUPERSEDES]->(old:Lesson) \
+         OPTIONAL MATCH (newer:Lesson)-[:SUPERSEDES]->(l) \
+         WITH l, e, old, CASE WHEN newer.recordedAt <= datetime($at) THEN newer.id END AS newer_id, \
+              l.closedAt IS NOT NULL AND l.closedAt <= datetime($at) AS closed_then \
+         RETURN l.slot AS slot, l.id AS id, l.summary AS summary, l.error_type AS error_type, \
+                l.severity AS severity, e.agent_id AS agent, e.session AS session, \
+                toString(l.validFrom) AS validFrom, \
+                CASE WHEN l.validTo <= datetime($at) THEN toString(l.validTo) END AS validTo, \
+                toString(l.recordedAt) AS recordedAt, \
+                CASE WHEN closed_then THEN toString(l.closedAt) END AS closedAt, \
+                NOT closed_then AS active, l.closedAt IS NULL AS active_now, \
+                old.id AS supersedes, newer_id AS superseded_by \
+         ORDER BY slot, l.recordedAt DESC",
+        params(vec![("path", s(path)), ("at", s(at))]),
+    )?;
+    let mut slots: Vec<(String, Vec<Json>)> = Vec::new();
+    for r in rows {
+        let slot = r["slot"].as_str().unwrap_or("").to_string();
+        match slots.last_mut() {
+            Some((s0, v)) if *s0 == slot => v.push(r),
+            _ => slots.push((slot, vec![r])),
+        }
+    }
+    let chains: Vec<Json> = slots
+        .into_iter()
+        .map(|(slot, versions)| {
+            let current = versions.iter().find(|v| v["active"] == json!(true)).cloned();
+            json!({"slot": slot, "current": current, "versions": versions.len(), "chain": versions})
+        })
+        .collect();
+    Ok(json!({"file": path, "slots": chains}))
 }

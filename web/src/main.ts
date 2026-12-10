@@ -194,6 +194,11 @@ let pulse: Set<string> = new Set();
 let frame = 0;
 let hover: GNode | null = null;
 let alpha = 1;
+/** What the camera was last asked to frame, so it can re-fit while the layout settles and on resize. */
+let lastFocus: { ids: string[] | null; pad: number } | null = null;
+/** True once the user pans/zooms by hand: stop auto-fitting until code asks for a new focus. */
+let userMoved = false;
+const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
 
 function risk(f: Seed["files"][number]) {
   return 10 * Math.log1p(f.churn_count) + 6 * Math.log1p(f.fan_in) + 4 * Math.log1p(f.call_in);
@@ -324,7 +329,7 @@ function draw() {
   for (const id of pulse) {
     const n = byId.get(id);
     if (!n) continue;
-    const t = (frame % 90) / 90;
+    const t = reduceMotion.matches ? 0.25 : (frame % 90) / 90;
     ctx.globalAlpha = 1 - t;
     ctx.strokeStyle = n.kind === "lesson" ? "#ff5c7a" : "#ffffff";
     ctx.lineWidth = 2 / view.k;
@@ -379,19 +384,35 @@ function drawLabels(w: number, h: number) {
 
 /** Animate the camera so that every node in `ids` (or the whole graph) is in view. */
 function focusOn(ids: Iterable<string> | null, pad = 70) {
-  const list = ids ? [...ids].map((i) => byId.get(i)).filter((n): n is GNode => !!n) : nodes;
+  lastFocus = { ids: ids ? [...ids] : null, pad };
+  userMoved = false;
+  fit(lastFocus.ids, pad);
+}
+
+function fit(ids: string[] | null, padIn: number) {
+  const list = ids ? ids.map((i) => byId.get(i)).filter((n): n is GNode => !!n) : nodes;
   if (!list.length) return;
   let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
   for (const n of list) { x0 = Math.min(x0, n.x - n.r); y0 = Math.min(y0, n.y - n.r); x1 = Math.max(x1, n.x + n.r); y1 = Math.max(y1, n.y + n.r); }
   const w = canvas.clientWidth, h = canvas.clientHeight;
+  if (!w || !h) return;
+  const pad = Math.min(padIn, w * 0.1, h * 0.1);
   const card = document.getElementById("story");
-  const bottom = card && !card.hidden ? card.offsetHeight + 60 : 40; // keep clear of the caption card
-  const k = Math.min(2.6, Math.max(0.3, Math.min((w - 2 * pad) / Math.max(x1 - x0, 1), (h - 2 * pad - bottom) / Math.max(y1 - y0, 1))));
-  viewTarget = { k, x: -((x0 + x1) / 2) * k, y: -((y0 + y1) / 2) * k - bottom / 2 };
+  const overlay = card && !card.hidden && getComputedStyle(card).position === "absolute";
+  const legend = document.querySelector<HTMLElement>(".legend");
+  // keep clear of the caption card (or the legend) along the bottom edge
+  const legendOver = !!legend && !!legend.offsetParent && getComputedStyle(legend).position === "absolute";
+  const bottom = overlay ? card.offsetHeight + 40 : legendOver ? legend.offsetHeight + 16 : 16;
+  const labelRoom = Math.min(110, w * 0.18); // labels hang off the right of each node
+  const k = Math.min(2.6, Math.max(0.3, Math.min((w - 2 * pad - labelRoom) / Math.max(x1 - x0, 1), (h - 2 * pad - bottom) / Math.max(y1 - y0, 1))));
+  viewTarget = { k, x: -((x0 + x1) / 2) * k - labelRoom / 2, y: -((y0 + y1) / 2) * k - bottom / 2 };
 }
 
 function loop() {
   frame++;
+  // keep the framing honest while the force layout is still moving
+  if (!userMoved && lastFocus && alpha > 0.02 && frame % 10 === 0) fit(lastFocus.ids, lastFocus.pad);
+  if (viewTarget && reduceMotion.matches) { view = { ...viewTarget }; viewTarget = null; }
   if (viewTarget) {
     const e = 0.12;
     view.x += (viewTarget.x - view.x) * e;
@@ -404,7 +425,9 @@ function loop() {
   requestAnimationFrame(loop);
 }
 
-function toWorld(ev: MouseEvent) {
+type Pt = { clientX: number; clientY: number };
+
+function toWorld(ev: Pt) {
   const rect = canvas.getBoundingClientRect();
   return {
     x: (ev.clientX - rect.left - rect.width / 2 - view.x) / view.k,
@@ -412,70 +435,133 @@ function toWorld(ev: MouseEvent) {
   };
 }
 
-function pick(ev: MouseEvent): GNode | null {
+function pick(ev: Pt, slop = 4): GNode | null {
   const p = toWorld(ev);
   let best: GNode | null = null, bd = Infinity;
   for (const n of nodes) {
     if (n.kind === "lesson" && !lessonVisible(n)) continue;
     const d = Math.hypot(n.x - p.x, n.y - p.y);
-    if (d < Math.max(n.r + 4 / view.k, 8 / view.k) && d < bd) { best = n; bd = d; }
+    if (d < Math.max(n.r + slop / view.k, (slop * 2) / view.k) && d < bd) { best = n; bd = d; }
   }
   return best;
 }
 
-function wireCanvas() {
-  let drag: { x: number; y: number; vx: number; vy: number } | null = null;
-  canvas.addEventListener("mousedown", (e) => { viewTarget = null; drag = { x: e.clientX, y: e.clientY, vx: view.x, vy: view.y }; });
-  window.addEventListener("mouseup", () => (drag = null));
-  canvas.addEventListener("mousemove", (e) => {
-    if (drag) {
-      view.x = drag.vx + e.clientX - drag.x;
-      view.y = drag.vy + e.clientY - drag.y;
-      return;
-    }
-    hover = pick(e);
-    if (hover) {
-      const m = hover.meta as Record<string, unknown>;
-      tooltip.hidden = false;
-      tooltip.style.left = `${e.offsetX + 14}px`;
-      tooltip.style.top = `${e.offsetY + 14}px`;
-      tooltip.innerHTML = hover.kind === "file"
-        ? `<div class="t">${esc(hover.id)}</div><div class="m">${esc(String(m.crate))} · ${m.loc} loc · churn ${m.churn_count} · fan-in ${m.fan_in} · call-in ${m.call_in}</div>`
-        : `<div class="t">${esc(String(m.slot))} · ${m.closedAt ? "SUPERSEDED" : "ACTIVE"} · ${esc(String(m.severity))}</div><div>${esc(String(m.summary))}</div><div class="m">${esc(String(m.file))}</div>`;
-    } else tooltip.hidden = true;
-  });
-  canvas.addEventListener("mouseleave", () => { hover = null; tooltip.hidden = true; });
-  canvas.addEventListener("wheel", (e) => {
-    e.preventDefault();
-    viewTarget = null;
-    const k = Math.min(4, Math.max(0.25, view.k * (e.deltaY < 0 ? 1.12 : 1 / 1.12)));
-    const rect = canvas.getBoundingClientRect();
-    const mx = e.clientX - rect.left - rect.width / 2, my = e.clientY - rect.top - rect.height / 2;
-    view.x = mx - ((mx - view.x) * k) / view.k;
-    view.y = my - ((my - view.y) * k) / view.k;
-    view.k = k;
-  }, { passive: false });
-  canvas.addEventListener("click", (e) => {
-    const n = pick(e);
-    if (e.shiftKey && n?.kind === "file") { addToChange(n.id); reviewChange(); return; }
-    if (!n) { highlight = null; highlightEdges = null; pulse = new Set(); return; }
-    if (n.kind === "file") {
-      setPreset(null);
-      runInEditor(`MATCH (f:File {path: '${n.id}'})
+function showTip(n: GNode | null, ev: Pt) {
+  if (!n) { tooltip.hidden = true; return; }
+  const m = n.meta as Record<string, unknown>;
+  tooltip.innerHTML = n.kind === "file"
+    ? `<div class="t">${esc(n.id)}</div><div class="m">${esc(String(m.crate))} · ${m.loc} loc · churn ${m.churn_count} · fan-in ${m.fan_in} · call-in ${m.call_in}</div>`
+    : `<div class="t">${esc(String(m.slot))} · ${m.closedAt ? "SUPERSEDED" : "ACTIVE"} · ${esc(String(m.severity))}</div><div>${esc(String(m.summary))}</div><div class="m">${esc(String(m.file))}</div>`;
+  tooltip.hidden = false;
+  const rect = canvas.getBoundingClientRect();
+  const x = ev.clientX - rect.left, y = ev.clientY - rect.top;
+  const tw = tooltip.offsetWidth, th = tooltip.offsetHeight;
+  tooltip.style.left = `${Math.max(8, x + 14 + tw > rect.width - 8 ? x - tw - 14 : x + 14)}px`;
+  tooltip.style.top = `${Math.max(8, y + 14 + th > rect.height - 8 ? y - th - 14 : y + 14)}px`;
+}
+
+function clickNode(n: GNode | null, shift: boolean) {
+  if (shift && n?.kind === "file") { addToChange(n.id); reviewChange(); return; }
+  if (!n) { highlight = null; highlightEdges = null; pulse = new Set(); return; }
+  if (n.kind === "file") {
+    setPreset(null);
+    runInEditor(`MATCH (f:File {path: '${n.id}'})
 OPTIONAL MATCH (f)-[:CONTAINS]->(s:Symbol)
 OPTIONAL MATCH (l:Lesson)-[:APPLIES_TO]->(f) WHERE l.closedAt IS NULL
 RETURN f.path AS file, f.churn_count AS churn, f.fan_in AS fan_in,
        collect(DISTINCT s.kind + ' ' + s.name) AS top_symbols,
        collect(DISTINCT l.summary) AS active_lessons`, `📄 ${n.label}`, "Clicked file: its top symbols (by callers) and active agent lessons, straight from WASM.");
-      const nb = new Set([n.id]);
-      const es = new Set<GEdge>();
-      for (const e of edges) if (e.a === n || e.b === n) { nb.add(e.a.id); nb.add(e.b.id); es.add(e); }
-      highlight = nb;
-      highlightEdges = es;
-      pulse = new Set([n.id]);
-      focusOn(nb);
+    const nb = new Set([n.id]);
+    const es = new Set<GEdge>();
+    for (const e of edges) if (e.a === n || e.b === n) { nb.add(e.a.id); nb.add(e.b.id); es.add(e); }
+    highlight = nb;
+    highlightEdges = es;
+    pulse = new Set([n.id]);
+    focusOn(nb);
+  }
+}
+
+/** Mouse + touch via pointer events: tap/click selects, one pointer pans, two pointers pinch-zoom. */
+function wireCanvas() {
+  const pts = new Map<number, { x: number; y: number }>();
+  let drag: { x: number; y: number; vx: number; vy: number; moved: boolean } | null = null;
+  let pinch: { d: number; k: number; wx: number; wy: number } | null = null;
+  const local = (x: number, y: number) => {
+    const r = canvas.getBoundingClientRect();
+    return { x: x - r.left - r.width / 2, y: y - r.top - r.height / 2 };
+  };
+  const two = () => { const [a, b] = [...pts.values()]; return { a, b, d: Math.hypot(a.x - b.x, a.y - b.y) || 1, m: local((a.x + b.x) / 2, (a.y + b.y) / 2) }; };
+
+  canvas.addEventListener("pointerdown", (e) => {
+    if (e.pointerType === "mouse" && e.button !== 0) return;
+    canvas.setPointerCapture(e.pointerId);
+    pts.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (pts.size === 1) drag = { x: e.clientX, y: e.clientY, vx: view.x, vy: view.y, moved: false };
+    else if (pts.size === 2) {
+      const { d, m } = two();
+      viewTarget = null;
+      pinch = { d, k: view.k, wx: (m.x - view.x) / view.k, wy: (m.y - view.y) / view.k };
+      drag = null;
+      tooltip.hidden = true;
     }
   });
+  canvas.addEventListener("pointermove", (e) => {
+    if (pts.has(e.pointerId)) pts.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (pinch && pts.size >= 2) {
+      const { d, m } = two();
+      const k = Math.min(4, Math.max(0.25, (pinch.k * d) / pinch.d));
+      view = { k, x: m.x - pinch.wx * k, y: m.y - pinch.wy * k };
+      userMoved = true;
+      return;
+    }
+    if (drag) {
+      const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
+      if (!drag.moved && Math.hypot(dx, dy) > (e.pointerType === "mouse" ? 3 : 8)) {
+        drag.moved = true;
+        userMoved = true;
+        viewTarget = null;
+        tooltip.hidden = true;
+        canvas.classList.add("dragging");
+      }
+      if (drag.moved) { view.x = drag.vx + dx; view.y = drag.vy + dy; }
+      return;
+    }
+    if (e.pointerType === "mouse") { hover = pick(e); showTip(hover, e); }
+  });
+  const end = (e: PointerEvent, cancelled: boolean) => {
+    if (!pts.delete(e.pointerId)) return;
+    canvas.classList.remove("dragging");
+    if (pinch) {
+      if (pts.size < 2) {
+        pinch = null;
+        const rest = [...pts.values()][0];
+        drag = rest ? { x: rest.x, y: rest.y, vx: view.x, vy: view.y, moved: true } : null;
+      }
+      return;
+    }
+    const d = drag;
+    drag = null;
+    if (!d || d.moved || cancelled) return;
+    const touch = e.pointerType !== "mouse";
+    const n = pick(e, touch ? 12 : 4);
+    if (touch) { hover = n; showTip(n, e); }
+    clickNode(n, e.shiftKey);
+  };
+  canvas.addEventListener("pointerup", (e) => end(e, false));
+  canvas.addEventListener("pointercancel", (e) => end(e, true));
+  canvas.addEventListener("pointerleave", (e) => { if (e.pointerType === "mouse" && !drag) { hover = null; tooltip.hidden = true; } });
+  canvas.addEventListener("wheel", (e) => {
+    e.preventDefault();
+    viewTarget = null;
+    userMoved = true;
+    const k = Math.min(4, Math.max(0.25, view.k * Math.exp(-Math.max(-60, Math.min(60, e.deltaY)) * 0.0022)));
+    const { x: mx, y: my } = local(e.clientX, e.clientY);
+    view.x = mx - ((mx - view.x) * k) / view.k;
+    view.y = my - ((my - view.y) * k) / view.k;
+    view.k = k;
+  }, { passive: false });
+  // re-frame when the canvas changes size (window resize, breakpoint switch, story card on mobile)
+  new ResizeObserver(() => { if (!userMoved && lastFocus) fit(lastFocus.ids, lastFocus.pad); }).observe(canvas);
 }
 
 // ------------------------------------------------------------------ results
@@ -484,45 +570,135 @@ function esc(s: string) {
   return s.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]!);
 }
 
+const CODE_PATH = /\/[^/]+\.(rs|py|tsx?|jsx?|toml|md)$/;
+
 function cell(v: unknown): string {
-  if (v === null || v === undefined) return '<span style="color:#4b5b6e">—</span>';
+  if (v === null || v === undefined) return '<span class="nil">—</span>';
   if (Array.isArray(v)) {
     if (v.length > 12 && v.every((x) => typeof x === "number")) return `[${v.length} floats]`;
-    return esc(v.filter((x) => x !== null).join(", "));
+    const items = v.filter((x) => x !== null && x !== "");
+    if (!items.length) return '<span class="nil">—</span>';
+    return items.map((x) => cell(x)).join('<span class="sep">, </span>');
   }
   if (typeof v === "object") return esc(JSON.stringify(v));
   const s = String(v);
-  const segs = s.split("/");
-  if (segs.length > 3 && /\.(rs|py|tsx?|jsx?)$/.test(s)) {
-    return `<span class="path" title="${esc(s)}">${esc(segs[1])}/…/${esc(segs.slice(-2).join("/"))}</span>`;
+  if (CODE_PATH.test(s) && !s.includes(" ")) {
+    // relate/relate-executor/src/exec/scope/mod.rs -> relate-executor/…/scope/mod.rs, breakable after the crate
+    const segs = s.split("/");
+    const dir = segs.length > 3 ? `${segs[1]}/…/` : segs.length === 3 ? `${segs[0]}/` : "";
+    const base = segs.slice(-2).join("/");
+    return `<span class="path" title="${esc(s)}">${dir ? `<span class="dir">${esc(dir)}</span><wbr>` : ""}<span class="base">${esc(base)}</span></span>`;
   }
   return esc(s);
 }
 
+function isPresent(v: unknown) {
+  return v !== null && v !== undefined && v !== "" && !(Array.isArray(v) && !v.some((x) => x !== null && x !== ""));
+}
+
+function isLongText(v: unknown) {
+  if (typeof v === "string") return v.length > 40 && v.includes(" ");
+  if (Array.isArray(v)) return v.filter((x) => x !== null).join(", ").length > 40;
+  return false;
+}
+
+let lastResult: Result | null = null;
+let tableWidth = 0;
+
 function render(r: Result) {
+  lastResult = r;
+  resultsEl.scrollTop = 0;
+  (resultsEl.closest(".panel") as HTMLElement | null)?.scrollTo({ top: 0 });
   if (r.error) {
     timingEl.className = "timing err";
     timingEl.textContent = "error";
-    resultsEl.innerHTML = `<div class="error">${esc(r.error)}</div>`;
+    resultsEl.innerHTML = `<div class="error" role="alert">${esc(r.error)}</div>`;
+    announce("result", `Query error: ${r.error.split("\n")[0]}`);
     return;
   }
   timingEl.className = "timing";
   timingEl.textContent = `${r.rows.length} rows · ${r.ms.toFixed(2)} ms${r.engineMs !== undefined ? ` (engine ${r.engineMs.toFixed(2)} ms)` : ""}`;
+  announce("result", `${titleEl.textContent?.replace(/^\P{L}+/u, "") ?? "Results"}: ${r.rows.length} ${r.rows.length === 1 ? "row" : "rows"} in ${r.ms.toFixed(1)} milliseconds`);
   if (!r.rows.length) {
-    resultsEl.innerHTML = '<div class="explain">No rows.</div>';
+    resultsEl.innerHTML = `<div class="empty"><div class="empty-ic" aria-hidden="true">∅</div><b>No rows matched</b><span>The query ran fine in ${r.ms.toFixed(2)} ms but returned nothing. Try a preset, drag the time slider, or loosen the <code>WHERE</code> clause.</span></div>`;
     return;
   }
+  layoutTable(r);
+}
+
+/**
+ * Lay the result out so it never needs horizontal scrolling:
+ * long prose columns are stacked under their row, then trailing columns
+ * fold into a key/value line, and only as a last resort cells may break anywhere.
+ */
+function layoutTable(r: Result) {
   // `id` columns exist so the graph can highlight rows; they are noise in the table
   const cols = r.columns.length > 1 ? r.columns.filter((c) => c !== "id") : r.columns;
-  const head = cols.map((c) => `<th>${esc(c)}</th>`).join("");
-  const body = r.rows.map((row) => "<tr>" + cols.map((c) => {
-    const v = row[c];
-    if (c === "status" && typeof v === "string") return `<td><span class="badge ${v}">${v}</span></td>`;
-    const short = typeof v === "string" && v.length <= 28 && !v.includes(" ");
-    const long = typeof v === "string" && v.length > 40 && v.includes(" ");
-    return `<td class="${typeof v === "number" ? "num" : short ? "nowrap" : long ? "long" : ""}">${cell(v)}</td>`;
-  }).join("") + "</tr>").join("");
-  resultsEl.innerHTML = `<table><thead><tr>${head}</tr></thead><tbody>${body}</tbody></table>`;
+  let long = cols.filter((c) => r.rows.some((row) => isLongText(row[c])));
+  let main = cols.filter((c) => !long.includes(c));
+  if (!main.length) { main = cols; long = []; }
+  const meta: string[] = [];
+  const paint = () => {
+    resultsEl.innerHTML = tableHtml(r, main, long, meta);
+    return resultsEl.querySelector("table")!;
+  };
+  let t = paint();
+  const avail = resultsEl.clientWidth;
+  tableWidth = avail;
+  if (!avail) return;
+  // fold trailing text columns into the key/value line first, then secondary numbers;
+  // the first column (the subject) and the last numeric column (usually the score) always stay
+  const numeric = (c: string) => r.rows.every((row) => typeof row[c] === "number" || row[c] == null);
+  const foldable = () => {
+    for (let i = main.length - 1; i >= 1; i--) if (!numeric(main[i])) return i;
+    for (let i = 1; i < main.length - 1; i++) if (numeric(main[i])) return i;
+    return -1;
+  };
+  while (t.offsetWidth > avail + 1 && main.length > 2) {
+    const i = foldable();
+    if (i < 0) break;
+    const [c] = main.splice(i, 1);
+    if (numeric(c)) meta.push(c); else meta.unshift(c);
+    t = paint();
+  }
+  if (t.offsetWidth > avail + 1) t.classList.add("squeeze");
+}
+
+function tdHtml(c: string, v: unknown) {
+  if (c === "status" && typeof v === "string") return `<td class="nowrap"><span class="badge ${esc(v)}">${esc(v)}</span></td>`;
+  const cls = typeof v === "number" ? "num" : typeof v === "string" && v.length <= 28 && !v.includes(" ") && !CODE_PATH.test(v) ? "nowrap" : "";
+  return `<td${cls ? ` class="${cls}"` : ""}>${cell(v)}</td>`;
+}
+
+function tableHtml(r: Result, main: string[], long: string[], meta: string[]) {
+  const head = main.map((c) => `<th scope="col">${esc(c).replace(/_/g, "_<wbr>")}</th>`).join("");
+  const body = r.rows.map((row) => {
+    const tds = main.map((c) => tdHtml(c, row[c])).join("");
+    const longHtml = long.filter((c) => isPresent(row[c]))
+      .map((c) => `<div class="long"><span class="k">${esc(c.replace(/_/g, " "))}</span>${cell(row[c])}</div>`).join("");
+    const metaHtml = meta.filter((c) => isPresent(row[c]))
+      .map((c) => `<span class="kv"><span class="k">${esc(c.replace(/_/g, " "))}</span>${c === "status" ? `<span class="badge ${esc(String(row[c]))}">${esc(String(row[c]))}</span>` : cell(row[c])}</span>`).join("");
+    const sub = longHtml || metaHtml
+      ? `<tr class="sub"><td colspan="${main.length}">${longHtml}${metaHtml ? `<div class="meta">${metaHtml}</div>` : ""}</td></tr>`
+      : "";
+    return `<tbody${sub ? ' class="has-sub"' : ""}><tr>${tds}</tr>${sub}</tbody>`;
+  }).join("");
+  return `<table><thead><tr>${head}</tr></thead>${body}</table>`;
+}
+
+// ------------------------------------------------------------------ a11y helpers
+
+const srEl = $("sr-status");
+const pendingAnnounce = new Map<string, string>();
+let announceTimer: number | undefined;
+/** Polite screen-reader announcements, coalesced so slider drags and story steps don't flood. */
+function announce(channel: "story" | "result", msg: string) {
+  pendingAnnounce.set(channel, msg);
+  window.clearTimeout(announceTimer);
+  announceTimer = window.setTimeout(() => {
+    srEl.textContent = [pendingAnnounce.get("story"), pendingAnnounce.get("result")].filter(Boolean).join(". ");
+    pendingAnnounce.clear();
+  }, 500);
 }
 
 /** Highlight every graph node whose id appears in the result rows. */
@@ -617,7 +793,7 @@ ORDER BY status, score DESC, forgot LIMIT 15`;
 const changeSet: string[] = [BLAST_TARGET];
 
 function renderChips() {
-  $("chips").innerHTML = changeSet.map((p, i) => `<span class="chip" title="${esc(p)}"><span>${esc(p.split("/").slice(-2).join("/"))}</span><button data-i="${i}" title="Remove">✕</button></span>`).join("");
+  $("chips").innerHTML = changeSet.map((p, i) => `<span class="chip" title="${esc(p)}"><span>${esc(p.split("/").slice(-2).join("/"))}</span><button data-i="${i}" title="Remove" aria-label="Remove ${esc(p)} from the change">✕</button></span>`).join("");
   $("chips").querySelectorAll<HTMLButtonElement>("button").forEach((b) => b.addEventListener("click", () => { changeSet.splice(Number(b.dataset.i), 1); renderChips(); }));
 }
 
@@ -672,6 +848,8 @@ let storyToken = 0;
 let storyIdx = -1;
 let storyPaused = false;
 let storyTimer: number | undefined;
+/** Which story control had focus, so keyboard users keep their place when the card re-renders. */
+let storyFocus: string | null = null;
 const storyEl = $("story");
 
 const STEPS: Step[] = [
@@ -758,11 +936,12 @@ function renderStory() {
   const s = STEPS[storyIdx];
   storyEl.hidden = false;
   storyEl.innerHTML = `<div class="story-head"><span class="story-n">${storyIdx + 1} / ${STEPS.length}</span>
-    <span class="story-ctl"><button data-s="prev" title="Back">◀</button><button data-s="pause" title="Pause/play">${storyPaused ? "▶" : "❚❚"}</button><button data-s="next" title="Next">▶▶</button><button data-s="close" title="Close">✕</button></span></div>
+    <span class="story-ctl"><button data-s="prev" title="Back (←)" aria-label="Previous step"${storyIdx === 0 ? " disabled" : ""}>◀</button><button data-s="pause" title="${storyPaused ? "Resume" : "Pause"}" aria-label="${storyPaused ? "Resume story" : "Pause story"}" aria-pressed="${storyPaused}">${storyPaused ? "▶" : "❚❚"}</button><button data-s="next" title="Next (→)" aria-label="Next step"${storyIdx === STEPS.length - 1 ? " disabled" : ""}>▶▶</button><button data-s="close" title="Close (Esc)" aria-label="Close story">✕</button></span></div>
     <h3>${s.title}</h3><p>${s.text}</p>
     <div class="story-bar"><i style="animation-duration:${s.ms}ms;${storyPaused || !s.ms ? "animation-play-state:paused;" : ""}${s.ms ? "" : "width:100%;animation:none"}"></i></div>`;
   storyEl.querySelectorAll<HTMLButtonElement>("[data-s]").forEach((b) => b.addEventListener("click", () => {
     const a = b.dataset.s;
+    storyFocus = a ?? null;
     if (a === "prev") goStep(Math.max(0, storyIdx - 1));
     else if (a === "next") goStep(Math.min(STEPS.length - 1, storyIdx + 1));
     else if (a === "pause") { storyPaused = !storyPaused; goStep(storyIdx, !storyPaused); }
@@ -777,11 +956,22 @@ function goStep(i: number, rerun = true) {
   const s = STEPS[i];
   renderStory();
   if (rerun) s.run(storyToken);
+  announce("story", `Story step ${i + 1} of ${STEPS.length}: ${s.title}`);
+  if (storyFocus) {
+    const b = storyEl.querySelector<HTMLButtonElement>(`[data-s="${storyFocus}"]`);
+    (b && !b.disabled ? b : storyEl.querySelector<HTMLButtonElement>('[data-s="pause"]'))?.focus();
+    storyFocus = null;
+  }
   if (!storyPaused && s.ms && i < STEPS.length - 1) storyTimer = window.setTimeout(() => goStep(i + 1), s.ms);
 }
 
 function playStory() { storyPaused = false; goStep(0); }
-function stopStory() { window.clearTimeout(storyTimer); storyToken++; storyIdx = -1; renderStory(); }
+function stopStory() {
+  const had = storyEl.contains(document.activeElement);
+  window.clearTimeout(storyTimer); storyToken++; storyIdx = -1; renderStory();
+  if (had) $("play").focus();
+  if (lastFocus && !userMoved) fit(lastFocus.ids, lastFocus.pad); // card gone: reclaim the space
+}
 
 // ------------------------------------------------------------------ boot
 
@@ -800,6 +990,8 @@ async function main() {
     const fs = seed.meta.full_store;
     statsEl.innerHTML = `in-browser graph: <b>${nodesN}</b> nodes · <b>${edgesN}</b> edges<br/>full <code>data/relate-repo.rl</code>: <b>${fs.nodes.toLocaleString()}</b> nodes · <b>${fs.edges.toLocaleString()}</b> edges`;
     buildGraph();
+    // settle most of the layout before the first frame, so the first view is already framed
+    for (let i = 0; i < (reduceMotion.matches ? 420 : 160); i++) tick();
     wireCanvas();
     loop();
     document.querySelectorAll<HTMLButtonElement>("[data-preset]").forEach((b) => b.addEventListener("click", () => runPreset(b.dataset.preset!)));
@@ -814,7 +1006,26 @@ async function main() {
       highlightFrom(r);
     });
     editor.addEventListener("keydown", (e) => {
-      if ((e.metaKey || e.ctrlKey) && e.key === "Enter") $("run").click();
+      if ((e.metaKey || e.ctrlKey) && e.key === "Enter") { e.preventDefault(); $("run").click(); }
+    });
+    const copyBtn = $<HTMLButtonElement>("copy");
+    let copyTimer: number | undefined;
+    copyBtn.addEventListener("click", () => {
+      const done = (label: string) => {
+        copyBtn.textContent = label;
+        copyBtn.classList.add("done");
+        window.clearTimeout(copyTimer);
+        copyTimer = window.setTimeout(() => { copyBtn.textContent = "Copy"; copyBtn.classList.remove("done"); }, 1600);
+      };
+      const fallback = () => {
+        editor.focus();
+        editor.select();
+        try { done(document.execCommand("copy") ? "Copied ✓" : "Press ⌘C"); } catch { done("Press ⌘C"); }
+      };
+      try {
+        if (!navigator.clipboard) { fallback(); return; }
+        navigator.clipboard.writeText(editor.value).then(() => done("Copied ✓"), fallback);
+      } catch { fallback(); }
     });
     $("recall-form").addEventListener("submit", (e) => {
       e.preventDefault();
@@ -831,14 +1042,32 @@ async function main() {
       if (hit) { addToChange(hit); inp.value = ""; }
     });
     $("review-run").addEventListener("click", reviewChange);
+    const helpBtn = $<HTMLButtonElement>("help-btn"), help = $("help");
+    const setHelp = (open: boolean) => {
+      help.hidden = !open;
+      helpBtn.setAttribute("aria-expanded", String(open));
+    };
+    helpBtn.addEventListener("click", (e) => { e.stopPropagation(); setHelp(help.hidden); });
+    document.addEventListener("click", (e) => { if (!help.hidden && !help.contains(e.target as Node)) setHelp(false); });
     document.addEventListener("keydown", (e) => {
-      if (storyIdx < 0 || (e.target as HTMLElement).closest("textarea, input")) return;
+      const typing = !!(e.target as HTMLElement).closest("textarea, input");
+      if (e.key === "Escape" && !help.hidden) { setHelp(false); helpBtn.focus(); return; }
+      if (typing) return;
+      if (e.key === "?") { setHelp(help.hidden); return; }
+      if (storyIdx < 0 || e.metaKey || e.ctrlKey || e.altKey) return;
       if (e.key === "ArrowRight") goStep(Math.min(STEPS.length - 1, storyIdx + 1));
       else if (e.key === "ArrowLeft") goStep(Math.max(0, storyIdx - 1));
       else if (e.key === "Escape") stopStory();
     });
+    // re-lay the table when its column width changes (resize, breakpoint), without re-running the query
+    let relayout = 0;
+    new ResizeObserver(() => {
+      cancelAnimationFrame(relayout);
+      relayout = requestAnimationFrame(() => {
+        if (lastResult && !lastResult.error && lastResult.rows.length && resultsEl.clientWidth && Math.abs(resultsEl.clientWidth - tableWidth) > 1) layoutTable(lastResult);
+      });
+    }).observe(resultsEl);
     runPreset("lessons");
-    window.setTimeout(() => { if (!highlight) focusOn(null, 40); }, 1500);
     if (new URLSearchParams(location.search).has("story")) window.setTimeout(playStory, 1200);
     else $("play").classList.add("glow");
   } catch (e) {

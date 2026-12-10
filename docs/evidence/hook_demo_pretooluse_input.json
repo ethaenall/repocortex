@@ -1,0 +1,1 @@
+{"session_id":"demo","transcript_path":"/tmp/proof/t.jsonl","cwd":"/tmp/proof/demo","hook_event_name":"PreToolUse","tool_name":"Edit","tool_input":{"file_path":"/tmp/proof/demo/telemetry/encoder.py","old_string":"VERSION = 3","new_string":"VERSION = 4"}}

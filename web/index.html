@@ -6,6 +6,13 @@
     <title>RepoCortex · relatedb/relate in your browser</title>
     <meta name="claude:search" content="RepoCortex web explorer: a codebase knowledge graph of the relatedb/relate repository running live in the browser on Relate WebAssembly. Play a guided story, run Cypher queries, drag a time-travel slider over agent memory, and search lessons semantically. Dark force-directed graph beside a results table." />
     <meta name="description" content="Codebase topology + bi-temporal agent memory of relatedb/relate, queried live with Cypher in Relate WebAssembly." />
+    <meta name="theme-color" content="#0b0f14" />
+    <meta property="og:type" content="website" />
+    <meta property="og:title" content="RepoCortex · relatedb/relate as a live graph in your browser" />
+    <meta property="og:description" content="Codebase topology + bi-temporal agent memory of relatedb/relate, queried live with Cypher in Relate WebAssembly. Blast radius, hidden co-change traps, time travel and semantic recall, all client-side." />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="RepoCortex · relatedb/relate as a live graph in your browser" />
+    <meta name="twitter:description" content="Codebase topology + bi-temporal agent memory, queried live with Cypher in Relate WebAssembly." />
     <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><circle cx='16' cy='16' r='13' fill='%2300d1b2'/><circle cx='16' cy='16' r='5' fill='%230b0f14'/></svg>" />
   </head>
   <body>
@@ -18,13 +25,27 @@
         </div>
       </div>
       <div class="top-right">
-        <button id="play" class="play">▶ Play the guided story</button>
-        <div id="boot" class="boot">booting Relate WASM…</div>
+        <button id="play" class="play"><span aria-hidden="true">▶ </span>Play the guided story</button>
+        <div id="boot" class="boot" role="status">booting Relate WASM…</div>
+        <button id="help-btn" class="icon-btn" aria-label="Keyboard shortcuts" aria-expanded="false" aria-controls="help" title="Keyboard shortcuts">?</button>
+      </div>
+      <div id="help" class="help-pop" role="dialog" aria-label="Keyboard shortcuts" hidden>
+        <h2>Shortcuts</h2>
+        <dl>
+          <dt><kbd>←</kbd> <kbd>→</kbd></dt><dd>previous / next story step</dd>
+          <dt><kbd>Esc</kbd></dt><dd>close the story (or this panel)</dd>
+          <dt><kbd>⌘</kbd>/<kbd>Ctrl</kbd> + <kbd>Enter</kbd></dt><dd>run the Cypher editor</dd>
+          <dt><kbd>Shift</kbd> + click</dt><dd>add a file node to “Review a change”</dd>
+          <dt>click / tap</dt><dd>inspect a file; drag or one finger pans</dd>
+          <dt>wheel / pinch</dt><dd>zoom the graph</dd>
+          <dt><kbd>?</kbd></dt><dd>toggle this panel</dd>
+        </dl>
       </div>
     </header>
 
     <main class="layout">
-      <aside class="panel left">
+      <div id="sr-status" class="sr-only" aria-live="polite" aria-atomic="true"></div>
+      <aside class="panel left" aria-label="Queries and controls">
         <section>
           <h2>Presets <span class="hint">real Cypher, executed in WASM</span></h2>
           <div class="presets">
@@ -37,14 +58,14 @@
 
         <section>
           <h2>Time travel <span class="hint">what did agents believe on…</span></h2>
-          <input id="asof" type="range" min="0" max="40" value="40" />
+          <input id="asof" type="range" min="0" max="40" value="40" aria-label="Time travel: as-of date" />
           <div class="asof-row"><span id="asof-label"></span><span id="asof-count" class="pill"></span></div>
         </section>
 
         <section>
           <h2>Semantic recall <span class="hint">browser embedder → SEARCH … VECTOR INDEX</span></h2>
           <form id="recall-form" class="row">
-            <input id="recall" type="text" value="is it safe to delete WAL files to save space?" spellcheck="false" />
+            <input id="recall" type="text" aria-label="Ask a question in plain English" value="is it safe to delete WAL files to save space?" spellcheck="false" />
             <button type="submit">Recall</button>
           </form>
         </section>
@@ -52,27 +73,28 @@
         <section>
           <h2>Review a change <span class="hint">type a file, or shift-click nodes</span></h2>
           <form id="review-form" class="row">
-            <input id="review-input" type="text" list="file-list" placeholder="add a changed file…" spellcheck="false" />
+            <input id="review-input" type="text" aria-label="Add a changed file" list="file-list" placeholder="add a changed file…" spellcheck="false" />
             <button type="submit">Add</button>
           </form>
           <datalist id="file-list"></datalist>
-          <div id="chips" class="chips"></div>
+          <div id="chips" class="chips" aria-label="Changed files"></div>
           <button id="review-run" class="primary wide">What did I forget?</button>
         </section>
 
         <section class="editor">
           <h2>Cypher <span class="hint">⌘/Ctrl + Enter to run</span></h2>
-          <textarea id="cypher" spellcheck="false"></textarea>
+          <textarea id="cypher" spellcheck="false" aria-label="Cypher query"></textarea>
           <div class="row">
             <button id="run" class="primary">Run in WASM</button>
+            <button id="copy" class="ghost" aria-label="Copy Cypher to clipboard">Copy</button>
             <span id="timing" class="timing"></span>
           </div>
         </section>
       </aside>
 
-      <section class="stage">
-        <canvas id="graph"></canvas>
-        <div class="legend">
+      <section class="stage" aria-label="Graph">
+        <canvas id="graph" role="img" aria-label="Force-directed graph of files, co-change edges and agent lessons. Results are listed in the table."></canvas>
+        <div class="legend" aria-hidden="true">
           <span><i class="dot file"></i>File (size = risk)</span>
           <span><i class="line imports"></i>IMPORTS</span>
           <span><i class="line cochange"></i>CO_CHANGED_WITH</span>
@@ -81,11 +103,11 @@
           <span><i class="line supersedes"></i>SUPERSEDES</span>
         </div>
         <div id="tooltip" class="tooltip" hidden></div>
-        <div id="story" class="story" hidden></div>
+        <div id="story" class="story" role="region" aria-label="Guided story" hidden></div>
         <div id="stats" class="stats"></div>
       </section>
 
-      <aside class="panel right">
+      <aside class="panel right" aria-label="Query results">
         <h2 id="result-title">Results</h2>
         <div id="explain" class="explain"></div>
         <div id="results" class="results"></div>

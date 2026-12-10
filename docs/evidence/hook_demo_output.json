@@ -1,0 +1,6 @@
+{
+    "hookSpecificOutput": {
+        "hookEventName": "PreToolUse",
+        "additionalContext": "RepoCortex context for telemetry/encoder.py: 4 files depend on it or change with it.\nMost affected: ingest/decoder.py, telemetry/cli.py, tests/test_roundtrip.py, telemetry/model.py.\nFiles with no import or call link to it that git shows changing together with it (check whether they need the same change):\n- ingest/decoder.py (co-changed 5x (confidence 1))\nAgent lesson on impacted file ingest/decoder.py (high): ingest/decoder.py duplicates the device packet layout (FMT, field order, SUPPORTED_VERSIONS). Any change to telemetry/encoder.py's FMT or VERSION must be mirrored here, or the server rejects or mis-parses every packet."
+    }
+}

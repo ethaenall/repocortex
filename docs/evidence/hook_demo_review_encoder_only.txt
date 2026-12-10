@@ -1,0 +1,17 @@
+🧾 Change review  ⚠ REVIEW   1 files changed · 2 direct dependents
+    changed telemetry/encoder.py
+
+  ⚠ Easy to forget: git shows these changing with this code, but NO import or call links them
+  file               score  together
+  ingest/decoder.py    1.0  5x      
+
+  Also usually changes with it (linked in code, so a compiler or test may catch these)
+  file                score  together
+  telemetry/model.py   0.60  3x      
+
+  🧠 Agent warnings on the change and its partners
+    HIGH     wire-format  ingest/decoder.py
+             ingest/decoder.py duplicates the device packet layout (FMT, field order,
+             SUPPORTED_VERSIONS). Any change to telemetry/encoder.py's FMT or VERSION must be
+             mirrored here, or the server rejects or mis-parses every packet.
+  ⏱  3.22 ms on Relate

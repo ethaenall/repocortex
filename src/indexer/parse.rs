@@ -1,6 +1,10 @@
 //! Source parsing: `syn` (100% Rust-native AST) for Rust files, with a
 //! regex fallback for files `syn` cannot parse; robust regex extraction for
-//! Python and TypeScript/JavaScript.
+//! Python, TypeScript/JavaScript, Go and Java.
+//!
+//! Symbol kinds stay within the shared vocabulary
+//! (`fn | method | struct | enum | trait | class`): Go/Java interfaces are
+//! reported as `trait`, Java records and annotation types as `class`/`trait`.
 
 use std::sync::OnceLock;
 
@@ -26,10 +30,26 @@ pub enum ImportRef {
     RustUse(Vec<String>),
     /// `mod foo;` (out-of-line module declaration)
     RustMod(String),
+    /// Out-of-line `mod` carrying a `#[path = ".."]` and/or `#[cfg(test)]`
+    /// attribute. `path` is relative to the declaring file's directory.
+    RustModAt { name: String, path: Option<String>, cfg_test: bool },
     /// Python `from ..a.b import c` → (leading dots, module path)
     Py(usize, String),
     /// JS/TS module specifier (`./x`, `../y/z`)
     Js(String),
+    /// Go import path (`example.com/mod/pkg`)
+    Go(String),
+    /// Java import (`a.b.C`, `a.b.*`, static `a.b.C.member`)
+    Java(String),
+}
+
+/// A Rust `pub use` (any non-private visibility): the item path, the name it
+/// is exported under when renamed, and whether it is a glob (`path::*`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReExport {
+    pub path: Vec<String>,
+    pub alias: Option<String>,
+    pub glob: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -47,6 +67,13 @@ pub struct ParsedFile {
     pub imports: Vec<ImportRef>,
     pub calls: Vec<CallRef>,
     pub parser: &'static str,
+    /// Rust `pub use` re-exports (used to follow `use krate::{Item}` to the
+    /// file that actually defines `Item`).
+    pub reexports: Vec<ReExport>,
+    /// Module-level item names that are not graph symbols (Rust `const`,
+    /// `static`, `type`, `union`, `macro_rules!`): consulted only when
+    /// resolving re-exports.
+    pub items: Vec<String>,
 }
 
 pub fn language_of(path: &str) -> Option<&'static str> {
@@ -56,6 +83,8 @@ pub fn language_of(path: &str) -> Option<&'static str> {
         "py" => "python",
         "ts" | "tsx" => "typescript",
         "js" | "mjs" | "cjs" => "javascript",
+        "go" => "go",
+        "java" => "java",
         _ => return None,
     })
 }
@@ -65,6 +94,8 @@ pub fn parse(path: &str, src: &str) -> ParsedFile {
         Some("rust") => parse_rust(src).unwrap_or_else(|| parse_rust_regex(src)),
         Some("python") => parse_python(src),
         Some("typescript") | Some("javascript") => parse_js(src),
+        Some("go") => parse_go(src),
+        Some("java") => parse_java(src),
         _ => ParsedFile::default(),
     }
 }
@@ -155,6 +186,70 @@ impl<'a> RustVisitor<'a> {
         f(self);
         self.current = prev;
     }
+
+    fn at_module_level(&self) -> bool {
+        self.current.is_none() && self.impl_stack.is_empty()
+    }
+
+    fn item(&mut self, ident: &syn::Ident) {
+        if self.at_module_level() {
+            self.out.items.push(ident.to_string());
+        }
+    }
+}
+
+/// `#[path = "x.rs"]` on a module declaration.
+fn path_attr(attrs: &[syn::Attribute]) -> Option<String> {
+    attrs.iter().find_map(|a| {
+        if !a.path().is_ident("path") {
+            return None;
+        }
+        match &a.meta {
+            syn::Meta::NameValue(nv) => match &nv.value {
+                syn::Expr::Lit(syn::ExprLit { lit: syn::Lit::Str(s), .. }) => Some(s.value()),
+                _ => None,
+            },
+            _ => None,
+        }
+    })
+}
+
+fn flatten_reexport(tree: &syn::UseTree, prefix: &mut Vec<String>, out: &mut Vec<ReExport>) {
+    match tree {
+        syn::UseTree::Path(p) => {
+            prefix.push(p.ident.to_string());
+            flatten_reexport(&p.tree, prefix, out);
+            prefix.pop();
+        }
+        syn::UseTree::Name(n) => {
+            let mut path = prefix.clone();
+            if n.ident != "self" {
+                path.push(n.ident.to_string());
+            }
+            if !path.is_empty() {
+                out.push(ReExport { path, alias: None, glob: false });
+            }
+        }
+        syn::UseTree::Rename(r) => {
+            let mut path = prefix.clone();
+            if r.ident != "self" {
+                path.push(r.ident.to_string());
+            }
+            if !path.is_empty() && r.rename != "_" {
+                out.push(ReExport { path, alias: Some(r.rename.to_string()), glob: false });
+            }
+        }
+        syn::UseTree::Glob(_) => {
+            if !prefix.is_empty() {
+                out.push(ReExport { path: prefix.clone(), alias: None, glob: true });
+            }
+        }
+        syn::UseTree::Group(g) => {
+            for t in &g.items {
+                flatten_reexport(t, prefix, out);
+            }
+        }
+    }
 }
 
 fn flatten_use(tree: &syn::UseTree, prefix: &mut Vec<String>, out: &mut Vec<Vec<String>>) {
@@ -227,11 +322,18 @@ impl<'a, 'ast> Visit<'ast> for RustVisitor<'a> {
     }
 
     fn visit_item_mod(&mut self, i: &'ast syn::ItemMod) {
-        if is_cfg_test(&i.attrs) {
-            return; // unit-test modules are noise for topology
-        }
+        let cfg_test = is_cfg_test(&i.attrs);
         if i.content.is_none() {
-            self.out.imports.push(ImportRef::RustMod(i.ident.to_string()));
+            let path = path_attr(&i.attrs);
+            let name = i.ident.to_string();
+            if cfg_test || path.is_some() {
+                self.out.imports.push(ImportRef::RustModAt { name, path, cfg_test });
+            } else {
+                self.out.imports.push(ImportRef::RustMod(name));
+            }
+        }
+        if cfg_test {
+            return; // inline unit-test bodies are noise for topology
         }
         visit::visit_item_mod(self, i);
     }
@@ -244,6 +346,36 @@ impl<'a, 'ast> Visit<'ast> for RustVisitor<'a> {
                 self.out.imports.push(ImportRef::RustUse(p));
             }
         }
+        if !matches!(i.vis, syn::Visibility::Inherited) && self.at_module_level() {
+            flatten_reexport(&i.tree, &mut Vec::new(), &mut self.out.reexports);
+        }
+    }
+
+    fn visit_item_const(&mut self, i: &'ast syn::ItemConst) {
+        self.item(&i.ident);
+        visit::visit_item_const(self, i);
+    }
+
+    fn visit_item_static(&mut self, i: &'ast syn::ItemStatic) {
+        self.item(&i.ident);
+        visit::visit_item_static(self, i);
+    }
+
+    fn visit_item_type(&mut self, i: &'ast syn::ItemType) {
+        self.item(&i.ident);
+        visit::visit_item_type(self, i);
+    }
+
+    fn visit_item_union(&mut self, i: &'ast syn::ItemUnion) {
+        self.item(&i.ident);
+        visit::visit_item_union(self, i);
+    }
+
+    fn visit_item_macro(&mut self, i: &'ast syn::ItemMacro) {
+        if let Some(id) = &i.ident {
+            self.item(id);
+        }
+        visit::visit_item_macro(self, i);
     }
 
     fn visit_expr_call(&mut self, e: &'ast syn::ExprCall) {
@@ -321,13 +453,42 @@ fn re(cell: &'static OnceLock<Regex>, pat: &str) -> &'static Regex {
 fn parse_rust_regex(src: &str) -> ParsedFile {
     static DEF: OnceLock<Regex> = OnceLock::new();
     static USE: OnceLock<Regex> = OnceLock::new();
+    static USE_STMT: OnceLock<Regex> = OnceLock::new();
     static MOD: OnceLock<Regex> = OnceLock::new();
+    static PATH_ATTR: OnceLock<Regex> = OnceLock::new();
+    static CFG_TEST: OnceLock<Regex> = OnceLock::new();
+    static ITEM: OnceLock<Regex> = OnceLock::new();
     let def = re(&DEF, r"^\s*(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?(?:unsafe\s+)?(?:const\s+)?(fn|struct|enum|trait)\s+([A-Za-z_][A-Za-z0-9_]*)");
     let use_re = re(&USE, r"^\s*(?:pub(?:\([^)]*\))?\s+)?use\s+([A-Za-z_][A-Za-z0-9_:]*)");
+    let use_stmt = re(&USE_STMT, r"^\s*((?:pub(?:\([^)]*\))?\s+)?use\s+[^;]*;)");
     let mod_re = re(&MOD, r"^\s*(?:pub(?:\([^)]*\))?\s+)?mod\s+([A-Za-z_][A-Za-z0-9_]*)\s*;");
+    let path_re = re(&PATH_ATTR, r#"^\s*#\[\s*path\s*=\s*"([^"]+)"\s*\]"#);
+    let cfg_test_re = re(&CFG_TEST, r"^\s*#\[\s*cfg\s*\(\s*test\s*\)\s*\]");
+    let item_re = re(&ITEM, r"^(?:pub(?:\([^)]*\))?\s+)?(?:const|static(?:\s+mut)?|type|union)\s+([A-Za-z_][A-Za-z0-9_]*)|^macro_rules!\s*([A-Za-z_][A-Za-z0-9_]*)");
     let lines: Vec<&str> = src.lines().collect();
     let mut out = ParsedFile { parser: "regex", ..Default::default() };
-    for (n, l) in lines.iter().enumerate() {
+    let mut pending_path: Option<String> = None;
+    let mut pending_test = false;
+    for (n, full) in lines.iter().enumerate() {
+        // peel leading outer attributes, remembering `#[path]` / `#[cfg(test)]`
+        let mut l: &str = full;
+        while l.trim_start().starts_with("#[") {
+            let a = l.trim_start();
+            let Some(end) = a.find(']') else { break };
+            let attr = &a[..=end];
+            if let Some(c) = path_re.captures(attr) {
+                pending_path = Some(c[1].to_string());
+            }
+            if cfg_test_re.is_match(attr) {
+                pending_test = true;
+            }
+            l = &a[end + 1..];
+        }
+        let t = l.trim();
+        if t.is_empty() || t.starts_with("//") {
+            // attributes and doc comments stack up in front of the item
+            continue;
+        }
         if let Some(c) = def.captures(l) {
             let kind = match &c[1] {
                 "fn" => "fn",
@@ -343,19 +504,50 @@ fn parse_rust_regex(src: &str) -> ParsedFile {
                 doc: String::new(),
                 container: None,
             });
+        } else if let Some(c) = use_stmt.captures(l) {
+            // single-line `use` statements: let syn flatten groups/globs/renames
+            match syn::parse_str::<syn::ItemUse>(&c[1]) {
+                Ok(item) => {
+                    let mut paths = Vec::new();
+                    flatten_use(&item.tree, &mut Vec::new(), &mut paths);
+                    out.imports.extend(paths.into_iter().filter(|p| !p.is_empty()).map(ImportRef::RustUse));
+                    if !matches!(item.vis, syn::Visibility::Inherited) {
+                        flatten_reexport(&item.tree, &mut Vec::new(), &mut out.reexports);
+                    }
+                }
+                Err(_) => {
+                    if let Some(c) = use_re.captures(l) {
+                        let segs: Vec<String> = c[1].split("::").filter(|s| !s.is_empty()).map(String::from).collect();
+                        out.imports.push(ImportRef::RustUse(segs));
+                    }
+                }
+            }
         } else if let Some(c) = use_re.captures(l) {
             let segs: Vec<String> = c[1].split("::").filter(|s| !s.is_empty()).map(String::from).collect();
             out.imports.push(ImportRef::RustUse(segs));
         } else if let Some(c) = mod_re.captures(l) {
-            out.imports.push(ImportRef::RustMod(c[1].to_string()));
+            let name = c[1].to_string();
+            if pending_test || pending_path.is_some() {
+                out.imports.push(ImportRef::RustModAt { name, path: pending_path.take(), cfg_test: pending_test });
+            } else {
+                out.imports.push(ImportRef::RustMod(name));
+            }
+        } else if let Some(c) = item_re.captures(l) {
+            if let Some(m) = c.get(1).or_else(|| c.get(2)) {
+                out.items.push(m.as_str().to_string());
+            }
         }
+        pending_path = None;
+        pending_test = false;
     }
-    regex_calls(&lines, &mut out);
+    regex_calls(&lines, &mut out, &[], false);
     out
 }
 
 /// Attribute `ident(` occurrences to the nearest preceding definition.
-fn regex_calls(lines: &[&str], out: &mut ParsedFile) {
+/// `extra_stop` adds language-specific builtins/keywords; `skip_at` skips
+/// annotation lines (`@Foo(..)` in Java).
+fn regex_calls(lines: &[&str], out: &mut ParsedFile, extra_stop: &[&str], skip_at: bool) {
     static CALL: OnceLock<Regex> = OnceLock::new();
     let call = re(&CALL, r"(?:([A-Za-z_][A-Za-z0-9_]*)(?:::|\.))?([A-Za-z_][A-Za-z0-9_]*)\s*\(");
     if out.symbols.is_empty() {
@@ -371,12 +563,12 @@ fn regex_calls(lines: &[&str], out: &mut ParsedFile) {
             continue;
         }
         let t = l.trim_start();
-        if t.starts_with("//") || t.starts_with('#') || t.starts_with("*") {
+        if t.starts_with("//") || t.starts_with('#') || t.starts_with("*") || t.starts_with("/*") || (skip_at && t.starts_with('@')) {
             continue;
         }
         for c in call.captures_iter(l) {
             let name = c[2].to_string();
-            if CALL_STOP.contains(&name.as_str()) {
+            if CALL_STOP.contains(&name.as_str()) || extra_stop.contains(&name.as_str()) {
                 continue;
             }
             out.calls.push(CallRef { caller: sym, name, qualifier: c.get(1).map(|m| m.as_str().to_string()) });
@@ -435,7 +627,7 @@ fn parse_python(src: &str) -> ParsedFile {
             out.imports.push(ImportRef::Py(0, c[1].to_string()));
         }
     }
-    regex_calls(&lines, &mut out);
+    regex_calls(&lines, &mut out, &[], false);
     out
 }
 
@@ -491,7 +683,291 @@ fn parse_js(src: &str) -> ParsedFile {
             out.imports.push(ImportRef::Js(c[1].to_string()));
         }
     }
-    regex_calls(&lines, &mut out);
+    regex_calls(&lines, &mut out, &[], false);
+    out
+}
+
+// ------------------------------------------------------------------ shared C-family helpers
+
+/// Net `{`/`}` balance of a line, ignoring string/char literals and `//`
+/// comments (good enough for brace-structured Go/Java source).
+fn brace_delta(line: &str) -> i32 {
+    let mut d = 0;
+    let mut quote: Option<char> = None;
+    let mut chars = line.chars().peekable();
+    while let Some(c) = chars.next() {
+        match quote {
+            Some(q) => {
+                if c == '\\' {
+                    chars.next();
+                } else if c == q {
+                    quote = None;
+                }
+            }
+            None => match c {
+                '"' | '\'' | '`' => quote = Some(c),
+                '/' if chars.peek() == Some(&'/') => break,
+                '{' => d += 1,
+                '}' => d -= 1,
+                _ => {}
+            },
+        }
+    }
+    d
+}
+
+/// The comment block right above a declaration (`//` runs or a `/** .. */`
+/// block), skipping annotation lines; whitespace-collapsed, ≤ 240 bytes.
+fn leading_comment(lines: &[&str], line: usize) -> String {
+    let mut i = line.saturating_sub(1); // 0-based index of the declaration
+    let mut parts: Vec<String> = Vec::new();
+    while i > 0 && lines[i - 1].trim_start().starts_with('@') {
+        i -= 1;
+    }
+    if i > 0 && lines[i - 1].trim_end().ends_with("*/") {
+        let mut j = i;
+        while j > 0 {
+            j -= 1;
+            let t = lines[j].trim();
+            parts.push(t.trim_start_matches("/**").trim_start_matches("/*").trim_end_matches("*/").trim_start_matches('*').trim().to_string());
+            if t.starts_with("/*") {
+                break;
+            }
+        }
+    } else {
+        let mut j = i;
+        while j > 0 && lines[j - 1].trim_start().starts_with("//") {
+            j -= 1;
+            parts.push(lines[j].trim_start().trim_start_matches('/').trim().to_string());
+        }
+    }
+    parts.reverse();
+    let mut s = parts.iter().filter(|p| !p.is_empty() && !p.starts_with('@')).cloned().collect::<Vec<_>>().join(" ");
+    if s.len() > 240 {
+        let mut cut = 240;
+        while !s.is_char_boundary(cut) {
+            cut -= 1;
+        }
+        s.truncate(cut);
+    }
+    s
+}
+
+fn def_at(lines: &[&str], n: usize, name: &str, kind: &'static str, container: Option<String>) -> SymbolDef {
+    SymbolDef {
+        name: name.to_string(),
+        kind,
+        line: n + 1,
+        signature: sig_line(lines, n + 1),
+        doc: leading_comment(lines, n + 1),
+        container,
+    }
+}
+
+// ------------------------------------------------------------------ Go
+
+const GO_STOP: &[&str] = &[
+    "func", "make", "append", "cap", "panic", "recover", "delete", "copy", "close", "go", "defer",
+    "select", "string", "byte", "rune", "error", "int", "int8", "int16", "int32", "int64", "uint",
+    "uint8", "uint16", "uint32", "uint64", "uintptr", "float32", "float64", "bool", "complex", "real",
+    "imag", "println", "interface", "struct", "map", "chan",
+];
+
+fn parse_go(src: &str) -> ParsedFile {
+    static FUNC: OnceLock<Regex> = OnceLock::new();
+    static RECV: OnceLock<Regex> = OnceLock::new();
+    static TYPE: OnceLock<Regex> = OnceLock::new();
+    static TYPE_SPEC: OnceLock<Regex> = OnceLock::new();
+    static IMPORT: OnceLock<Regex> = OnceLock::new();
+    static IMPORT_SPEC: OnceLock<Regex> = OnceLock::new();
+    static IFACE_METHOD: OnceLock<Regex> = OnceLock::new();
+    let func = re(&FUNC, r"^func\s*(?:\(([^)]*)\)\s*)?([A-Za-z_][A-Za-z0-9_]*)\s*(?:\[[^\]]*\]\s*)?\(");
+    let recv = re(&RECV, r"^\s*(?:[A-Za-z_][A-Za-z0-9_]*\s+)?\*?\s*([A-Za-z_][A-Za-z0-9_]*)");
+    let type_re = re(&TYPE, r"^type\s+([A-Za-z_][A-Za-z0-9_]*)(?:\s*\[[^\]]*\])?\s+(struct|interface)\b");
+    let type_spec = re(&TYPE_SPEC, r"^\s+([A-Za-z_][A-Za-z0-9_]*)(?:\s*\[[^\]]*\])?\s+(struct|interface)\b");
+    let import = re(&IMPORT, r#"^import\s+(?:[A-Za-z_.][A-Za-z0-9_]*\s+)?"([^"]+)""#);
+    let import_spec = re(&IMPORT_SPEC, r#"^\s*(?:[A-Za-z_.][A-Za-z0-9_]*\s+)?"([^"]+)""#);
+    let iface_method = re(&IFACE_METHOD, r"^\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(");
+    let lines: Vec<&str> = src.lines().collect();
+    let mut out = ParsedFile { parser: "regex", ..Default::default() };
+    #[derive(PartialEq)]
+    enum Group {
+        None,
+        Import,
+        Type,
+    }
+    let mut group = Group::None;
+    // (interface name, brace depth of its body) while inside `interface { .. }`
+    let mut iface: Option<(String, i32)> = None;
+    let mut depth = 0i32;
+    let mut in_block_comment = false;
+    for (n, l) in lines.iter().enumerate() {
+        let t = l.trim();
+        if in_block_comment {
+            if t.contains("*/") {
+                in_block_comment = false;
+            }
+            continue;
+        }
+        if t.starts_with("/*") && !t.contains("*/") {
+            in_block_comment = true;
+            continue;
+        }
+        let at = depth;
+        depth += brace_delta(l);
+        match group {
+            Group::Import => {
+                if t.starts_with(')') {
+                    group = Group::None;
+                } else if let Some(c) = import_spec.captures(l) {
+                    out.imports.push(ImportRef::Go(c[1].to_string()));
+                }
+                continue;
+            }
+            Group::Type if at == 0 && t.starts_with(')') => {
+                group = Group::None;
+                continue;
+            }
+            _ => {}
+        }
+        if let Some((name, d)) = &iface {
+            if at < *d {
+                iface = None;
+            } else if at == *d {
+                if let Some(c) = iface_method.captures(l) {
+                    out.symbols.push(def_at(&lines, n, &c[1], "method", Some(name.clone())));
+                }
+                continue;
+            }
+        }
+        if at == 0 && t.starts_with("import") {
+            if let Some(c) = import.captures(l) {
+                out.imports.push(ImportRef::Go(c[1].to_string()));
+            } else if t.trim_start_matches("import").trim_start().starts_with('(') {
+                group = Group::Import;
+                // `import ( "a" )` on one line
+                if let Some(inner) = t.split_once('(').map(|x| x.1) {
+                    for spec in inner.trim_end_matches(')').split(';') {
+                        if let Some(c) = import_spec.captures(spec) {
+                            out.imports.push(ImportRef::Go(c[1].to_string()));
+                        }
+                    }
+                    if inner.contains(')') {
+                        group = Group::None;
+                    }
+                }
+            }
+            continue;
+        }
+        if at == 0 && (t == "type (" || t.starts_with("type (")) {
+            group = Group::Type;
+            continue;
+        }
+        let type_cap = if group == Group::Type && at == 0 { type_spec.captures(l) } else if at == 0 { type_re.captures(l) } else { None };
+        if let Some(c) = type_cap {
+            let is_iface = &c[2] == "interface";
+            out.symbols.push(def_at(&lines, n, &c[1], if is_iface { "trait" } else { "struct" }, None));
+            if is_iface && depth > at {
+                iface = Some((c[1].to_string(), at + 1));
+            }
+            continue;
+        }
+        if at == 0 {
+            if let Some(c) = func.captures(l) {
+                let container = c.get(1).and_then(|r| recv.captures(r.as_str())).map(|rc| rc[1].to_string());
+                let kind = if container.is_some() { "method" } else { "fn" };
+                out.symbols.push(def_at(&lines, n, &c[2], kind, container));
+            }
+        }
+    }
+    regex_calls(&lines, &mut out, GO_STOP, false);
+    out
+}
+
+// ------------------------------------------------------------------ Java
+
+const JAVA_STOP: &[&str] = &["this", "synchronized", "else", "throw", "try", "finally", "case", "instanceof", "yield"];
+const JAVA_NOT_TYPES: &[&str] = &["return", "new", "throw", "else", "case", "yield", "await", "package", "import", "assert", "goto"];
+
+fn parse_java(src: &str) -> ParsedFile {
+    static CLASS: OnceLock<Regex> = OnceLock::new();
+    static METHOD: OnceLock<Regex> = OnceLock::new();
+    static IMPORT: OnceLock<Regex> = OnceLock::new();
+    let class = re(&CLASS, r"^\s*(?:@[A-Za-z_][\w.]*(?:\([^)]*\))?\s+)*(?:(?:public|protected|private|static|final|abstract|sealed|non-sealed|strictfp)\s+)*(class|interface|enum|record|@interface)\s+([A-Za-z_$][\w$]*)");
+    let method = re(
+        &METHOD,
+        r"^\s*(?:@[A-Za-z_][\w.]*(?:\([^)]*\))?\s+)*((?:(?:public|protected|private|static|final|abstract|synchronized|native|default|strictfp)\s+)*)(?:<[^()]*>\s+)?(?:([\w$.]+(?:<[^()]*>)?(?:\s*\[\s*\])*)\s+)?([A-Za-z_$][\w$]*)\s*\(",
+    );
+    let import = re(&IMPORT, r"^\s*import\s+(?:static\s+)?([\w$.]+(?:\.\*)?)\s*;");
+    let lines: Vec<&str> = src.lines().collect();
+    let mut out = ParsedFile { parser: "regex", ..Default::default() };
+    // (name, depth at declaration, body opened yet)
+    let mut classes: Vec<(String, i32, bool)> = Vec::new();
+    let mut depth = 0i32;
+    let mut in_block_comment = false;
+    for (n, l) in lines.iter().enumerate() {
+        let t = l.trim();
+        if in_block_comment {
+            if t.contains("*/") {
+                in_block_comment = false;
+            }
+            continue;
+        }
+        if t.starts_with("/*") {
+            in_block_comment = !t.contains("*/");
+            continue;
+        }
+        if t.starts_with("//") || t.starts_with('*') || t.is_empty() {
+            continue;
+        }
+        let at = depth;
+        depth += brace_delta(l);
+        if at == 0 {
+            if let Some(c) = import.captures(l) {
+                out.imports.push(ImportRef::Java(c[1].to_string()));
+                continue;
+            }
+        }
+        // only declarations sitting directly in a class body (or at top level)
+        let body_depth = classes.last().map(|c| c.1 + 1).unwrap_or(0);
+        if at == body_depth {
+            if let Some(c) = class.captures(l) {
+                let kind = match &c[1] {
+                    "interface" | "@interface" => "trait",
+                    "enum" => "enum",
+                    _ => "class",
+                };
+                let container = classes.last().map(|c| c.0.clone());
+                out.symbols.push(def_at(&lines, n, &c[2], kind, container));
+                classes.push((c[2].to_string(), at, depth > at || l.contains('{')));
+            } else if let Some((cls, _, _)) = classes.last() {
+                if let Some(c) = method.captures(l) {
+                    let name = &c[3];
+                    let ok = match c.get(2).map(|m| m.as_str()) {
+                        Some(ty) => !JAVA_NOT_TYPES.contains(&ty) && !CALL_STOP.contains(&name) && !JAVA_STOP.contains(&name),
+                        None => name == cls, // constructor
+                    };
+                    if ok {
+                        out.symbols.push(def_at(&lines, n, name, "method", Some(cls.clone())));
+                    }
+                }
+            }
+        }
+        // close finished class bodies
+        if let Some(last) = classes.last_mut() {
+            if depth > last.1 {
+                last.2 = true;
+            }
+        }
+        while let Some(&(_, d, opened)) = classes.last() {
+            if opened && depth <= d {
+                classes.pop();
+            } else {
+                break;
+            }
+        }
+    }
+    regex_calls(&lines, &mut out, JAVA_STOP, true);
     out
 }
 
@@ -532,5 +1008,208 @@ impl Db { fn open() -> Self { Db } }
         let js = parse("m.ts", "import { a } from './lib';\nexport function boot() {\n  a();\n}\nexport const go = async () => boot();\n");
         assert_eq!(js.imports, vec![ImportRef::Js("./lib".into())]);
         assert_eq!(js.symbols.len(), 2);
+    }
+
+    #[test]
+    fn rust_reexports_path_mods_and_items() {
+        let src = r#"
+pub mod ast;
+pub use ast::*;
+pub use walk::{visit, Walker as W};
+pub(crate) use self::inner::Hidden;
+use std::fmt;
+#[cfg(test)]
+#[path = "names_tests.rs"]
+mod tests;
+#[path = "gen/out.rs"] mod generated;
+#[cfg(test)] mod helpers;
+pub const LIMIT: usize = 3;
+pub type Alias = u8;
+macro_rules! m { () => {} }
+"#;
+        let p = parse("lib.rs", src);
+        assert_eq!(p.parser, "syn");
+        assert_eq!(
+            p.reexports,
+            vec![
+                ReExport { path: vec!["ast".into()], alias: None, glob: true },
+                ReExport { path: vec!["walk".into(), "visit".into()], alias: None, glob: false },
+                ReExport { path: vec!["walk".into(), "Walker".into()], alias: Some("W".into()), glob: false },
+                ReExport { path: vec!["self".into(), "inner".into(), "Hidden".into()], alias: None, glob: false },
+            ]
+        );
+        assert!(p.imports.contains(&ImportRef::RustModAt { name: "tests".into(), path: Some("names_tests.rs".into()), cfg_test: true }));
+        assert!(p.imports.contains(&ImportRef::RustModAt { name: "generated".into(), path: Some("gen/out.rs".into()), cfg_test: false }));
+        assert!(p.imports.contains(&ImportRef::RustModAt { name: "helpers".into(), path: None, cfg_test: true }));
+        assert!(p.imports.contains(&ImportRef::RustMod("ast".into())));
+        assert_eq!(p.items, vec!["LIMIT", "Alias", "m"]);
+
+        // the regex fallback (unparseable file) recovers the same facts
+        let broken = format!("{src}\nfn oops( {{\n");
+        let r = parse("lib.rs", &broken);
+        assert_eq!(r.parser, "regex");
+        assert_eq!(r.reexports, p.reexports);
+        assert!(r.imports.contains(&ImportRef::RustModAt { name: "tests".into(), path: Some("names_tests.rs".into()), cfg_test: true }));
+        assert!(r.imports.contains(&ImportRef::RustModAt { name: "generated".into(), path: Some("gen/out.rs".into()), cfg_test: false }));
+        assert!(r.imports.contains(&ImportRef::RustModAt { name: "helpers".into(), path: None, cfg_test: true }));
+        assert!(r.imports.contains(&ImportRef::RustUse(vec!["walk".into(), "Walker".into()])));
+        assert!(r.items.contains(&"LIMIT".to_string()));
+    }
+
+    #[test]
+    fn go_extraction() {
+        let src = r#"package store
+
+import "fmt"
+
+import (
+	"example.com/shop/internal/db"
+	log "example.com/shop/pkg/logging"
+	_ "embed"
+)
+
+// Store keeps carts.
+type Store struct {
+	conn   *db.Conn
+	onDone func(int) error
+}
+
+type (
+	Cache[K comparable] struct{ m map[K]int }
+	Getter interface {
+		Get(key string) (int, error)
+		Len() int
+	}
+)
+
+// New builds a Store.
+func New(dsn string) *Store {
+	c := db.Open(dsn)
+	log.Info(fmt.Sprintf("open %s", dsn))
+	return &Store{conn: c}
+}
+
+func (s *Store) Put(key string) error {
+	return s.save(key)
+}
+
+func (s Store) save(key string) error { return nil }
+
+func Map[T any](xs []T) []T { return xs }
+"#;
+        let p = parse("store/store.go", src);
+        assert_eq!(p.parser, "regex");
+        let syms: Vec<_> = p.symbols.iter().map(|s| (s.name.as_str(), s.kind, s.container.as_deref())).collect();
+        assert_eq!(
+            syms,
+            vec![
+                ("Store", "struct", None),
+                ("Cache", "struct", None),
+                ("Getter", "trait", None),
+                ("Get", "method", Some("Getter")),
+                ("Len", "method", Some("Getter")),
+                ("New", "fn", None),
+                ("Put", "method", Some("Store")),
+                ("save", "method", Some("Store")),
+                ("Map", "fn", None),
+            ]
+        );
+        assert_eq!(p.symbols[0].doc, "Store keeps carts.");
+        assert_eq!(p.symbols[5].doc, "New builds a Store.");
+        assert_eq!(
+            p.imports,
+            vec![
+                ImportRef::Go("fmt".into()),
+                ImportRef::Go("example.com/shop/internal/db".into()),
+                ImportRef::Go("example.com/shop/pkg/logging".into()),
+                ImportRef::Go("embed".into()),
+            ]
+        );
+        let calls: Vec<_> = p.calls.iter().map(|c| (p.symbols[c.caller].name.as_str(), c.name.as_str(), c.qualifier.as_deref())).collect();
+        assert!(calls.contains(&("New", "Open", Some("db"))));
+        assert!(calls.contains(&("New", "Info", Some("log"))));
+        assert!(calls.contains(&("Put", "save", Some("s"))));
+        assert!(!calls.iter().any(|c| c.1 == "func" || c.1 == "Get"), "{calls:?}");
+    }
+
+    #[test]
+    fn java_extraction() {
+        let src = r#"package com.acme.shop;
+
+import java.util.List;
+import com.acme.util.Strings;
+import static com.acme.util.Math.clamp;
+import com.acme.model.*;
+
+/**
+ * A shopping cart.
+ */
+@Entity
+public final class Cart implements Iterable<Item> {
+    private final List<Item> items = new ArrayList<>();
+    private int count = 0;
+
+    public Cart(int capacity) {
+        this.count = clamp(capacity);
+    }
+
+    /** Adds an item. */
+    @Override
+    public synchronized <T extends Item> boolean add(T item) {
+        if (item == null) { throw new IllegalArgumentException("null"); }
+        return items.add(Strings.normalize(item));
+    }
+
+    static Map<String, List<Item>> group(List<Item> xs) {
+        return helper(xs);
+    }
+
+    interface Visitor {
+        void visit(Item i);
+    }
+
+    enum Kind { BOOK, FOOD }
+
+    record Line(String sku, int qty) {}
+}
+"#;
+        let p = parse("src/main/java/com/acme/shop/Cart.java", src);
+        let syms: Vec<_> = p.symbols.iter().map(|s| (s.name.as_str(), s.kind, s.container.as_deref())).collect();
+        assert_eq!(
+            syms,
+            vec![
+                ("Cart", "class", None),
+                ("Cart", "method", Some("Cart")),
+                ("add", "method", Some("Cart")),
+                ("group", "method", Some("Cart")),
+                ("Visitor", "trait", Some("Cart")),
+                ("visit", "method", Some("Visitor")),
+                ("Kind", "enum", Some("Cart")),
+                ("Line", "class", Some("Cart")),
+            ]
+        );
+        assert_eq!(p.symbols[0].doc, "A shopping cart.");
+        assert_eq!(p.symbols[2].doc, "Adds an item.");
+        assert_eq!(
+            p.imports,
+            vec![
+                ImportRef::Java("java.util.List".into()),
+                ImportRef::Java("com.acme.util.Strings".into()),
+                ImportRef::Java("com.acme.util.Math.clamp".into()),
+                ImportRef::Java("com.acme.model.*".into()),
+            ]
+        );
+        let calls: Vec<_> = p.calls.iter().map(|c| (p.symbols[c.caller].name.as_str(), c.name.as_str(), c.qualifier.as_deref())).collect();
+        assert!(calls.contains(&("Cart", "clamp", None)), "{calls:?}");
+        assert!(calls.contains(&("add", "normalize", Some("Strings"))));
+        assert!(calls.contains(&("group", "helper", None)));
+        assert!(!calls.iter().any(|c| c.1 == "Override" || c.1 == "Entity"));
+    }
+
+    #[test]
+    fn brace_delta_ignores_literals_and_comments() {
+        assert_eq!(brace_delta(r#"if (x) { s = "{{"; c = '}'; // }"#), 1);
+        assert_eq!(brace_delta("} else {"), 0);
+        assert_eq!(brace_delta(r#"x := `}`"#), 0);
     }
 }

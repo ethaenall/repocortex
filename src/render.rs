@@ -103,6 +103,71 @@ pub fn table(s: &Style, cols: &[&str], rows: &[Vec<String>], caps: &[usize]) -> 
     out
 }
 
+/// Split `s` into lines of at most `width` chars, breaking at whitespace
+/// where possible (hard-splitting words longer than the width).
+fn wrap_cell(s: &str, width: usize) -> Vec<String> {
+    let width = width.max(1);
+    let mut lines = Vec::new();
+    let mut line = String::new();
+    for word in s.split_whitespace() {
+        let mut word: Vec<char> = word.chars().collect();
+        loop {
+            let used = line.chars().count();
+            let sep = usize::from(used > 0);
+            if used + sep + word.len() <= width {
+                if sep == 1 {
+                    line.push(' ');
+                }
+                line.extend(word.iter());
+                break;
+            }
+            if used > 0 {
+                lines.push(std::mem::take(&mut line));
+                continue;
+            }
+            let rest = word.split_off(width);
+            lines.push(word.iter().collect());
+            word = rest;
+        }
+    }
+    if !line.is_empty() || lines.is_empty() {
+        lines.push(line);
+    }
+    lines
+}
+
+/// Like [`table`], but long cells wrap onto continuation lines instead of
+/// being cut with "…" (the generic Cypher view).
+pub fn table_wrapped(s: &Style, cols: &[&str], rows: &[Vec<String>], cap: usize) -> String {
+    let mut w: Vec<usize> = cols.iter().map(|c| c.chars().count()).collect();
+    for r in rows {
+        for (i, c) in r.iter().enumerate() {
+            w[i] = w[i].max(c.chars().count().min(cap));
+        }
+    }
+    let mut out = String::new();
+    let head: Vec<String> = cols.iter().enumerate().map(|(i, c)| format!("{:<w$}", c, w = w[i])).collect();
+    out.push_str(&s.dim(&format!("  {}", head.join("  "))));
+    out.push('\n');
+    for r in rows {
+        let cells: Vec<Vec<String>> = r.iter().enumerate().map(|(i, c)| wrap_cell(c, w[i])).collect();
+        let height = cells.iter().map(Vec::len).max().unwrap_or(1);
+        for k in 0..height {
+            let line: Vec<String> = cells
+                .iter()
+                .enumerate()
+                .map(|(i, c)| {
+                    let t = c.get(k).map(String::as_str).unwrap_or("");
+                    let pad = w[i].saturating_sub(t.chars().count());
+                    if r[i].parse::<f64>().is_ok() { format!("{}{}", " ".repeat(pad), t) } else { format!("{}{}", t, " ".repeat(pad)) }
+                })
+                .collect();
+            out.push_str(&format!("  {}\n", line.join("  ").trim_end()));
+        }
+    }
+    out
+}
+
 fn footer(s: &Style, v: &Json) -> String {
     match v.get("elapsed_ms").and_then(Json::as_f64) {
         Some(ms) => s.dim(&format!("  ⏱  {ms:.2} ms on Relate\n")),
@@ -162,7 +227,18 @@ pub fn render(kind: &str, v: &Json) -> String {
             }
         }
         "recall" => {
-            o += &format!("{} “{}”\n  {}\n\n", s.bold("🔎 Recall"), st(&v["query"]), s.dim("native SEARCH … VECTOR INDEX lesson_embedding WHERE l.closedAt IS NULL → superseded beliefs never come back"));
+            let scope = match v["as_of"].as_str() {
+                Some(at) => format!("as of {at}: lessons recorded by then and not yet closed (time travel over the full index)"),
+                None => "native SEARCH … VECTOR INDEX lesson_embedding WHERE l.closedAt IS NULL → superseded beliefs never come back".into(),
+            };
+            o += &format!("{} “{}”\n  {}\n", s.bold("🔎 Recall"), st(&v["query"]), s.dim(&scope));
+            if let Some(m) = v["min_score"].as_f64() {
+                o += &s.dim(&format!("  relevance floor: vector score ≥ {m:.3}\n"));
+            }
+            o.push('\n');
+            if v["results"].as_array().is_none_or(|a| a.is_empty()) {
+                o += &format!("  {}\n", s.dim("No lesson is relevant enough (nothing scored above the relevance floor)."));
+            }
             for (i, r) in v["results"].as_array().into_iter().flatten().enumerate() {
                 let hops = match r["graph_hops"].as_i64() { Some(h) => format!(" · {h} hop(s) from target"), None => String::new() };
                 o += &format!(
@@ -177,6 +253,9 @@ pub fn render(kind: &str, v: &Json) -> String {
                 o.push('\n');
             }
         }
+        "hotspots" if v["hotspots"].as_array().is_some_and(|a| a.is_empty()) => {
+            o += &format!("{}\n  {}\n", s.bold("🔥 Risk hotspots"), s.dim("(no rows)"));
+        }
         "hotspots" => {
             o += &format!("{}\n  {}\n\n", s.bold("🔥 Risk hotspots"), s.dim("10·ln(1+churn) + 6·ln(1+fan-in) + 4·ln(1+call-in) + 2·co-change + 8·active lessons"));
             let rows: Vec<Vec<String>> = v["hotspots"].as_array().into_iter().flatten().map(|r| {
@@ -185,7 +264,14 @@ pub fn render(kind: &str, v: &Json) -> String {
             o += &table(&s, &["risk", "file", "churn", "fan-in", "call-in", "co-chg", "lessons"], &rows, &[7, 64, 5, 6, 7, 6, 7]);
         }
         "history" => {
-            o += &format!("{} {}\n\n", s.bold("🕰  Bi-temporal lesson history for"), s.cyan(&st(&v["file"])));
+            o += &format!("{} {}", s.bold("🕰  Bi-temporal lesson history for"), s.cyan(&st(&v["file"])));
+            if let Some(at) = v["as_of"].as_str() {
+                o += &format!(" {}", s.yellow(&format!("as of {at}")));
+            }
+            o += "\n\n";
+            if v["slots"].as_array().is_none_or(|a| a.is_empty()) {
+                o += &format!("  {}\n", s.dim("No lessons recorded for this file (at that time)."));
+            }
             for slot in v["slots"].as_array().into_iter().flatten() {
                 o += &format!("  {} {}\n", s.magenta(&st(&slot["slot"])), s.dim(&format!("({} version(s))", st(&slot["versions"]))));
                 for (i, x) in slot["chain"].as_array().into_iter().flatten().enumerate() {
@@ -269,6 +355,17 @@ pub fn render(kind: &str, v: &Json) -> String {
             o += &format!("{} {} ⇄ {}\n", s.bold("🔗 Why coupled:"), s.cyan(&st(&v["a"])), s.cyan(&st(&v["b"])));
             if v["edge"].is_object() {
                 o += &format!("  CO_CHANGED_WITH: {} shared commits, confidence {}\n\n", st(&v["edge"]["count"]), st(&v["edge"]["confidence"]));
+            } else {
+                o += &format!("  {}\n", s.yellow("No CO_CHANGED_WITH edge between these files"));
+                if let Some(n) = v["note"].as_str() {
+                    o += &format!("  {}\n", s.dim(n));
+                }
+                o.push('\n');
+            }
+            if v["shared_commits"].as_array().is_none_or(|a| a.is_empty()) {
+                o += &format!("  {}\n", s.dim("No indexed commit modified both files."));
+                o += &footer(&s, v);
+                return o;
             }
             let rows: Vec<Vec<String>> = v["shared_commits"].as_array().into_iter().flatten().map(|r| vec![trunc(&st(&r["sha"]), 9), day(&r["timestamp"]), st(&r["author"]), st(&r["message"])]).collect();
             o += &table(&s, &["sha", "date", "author", "message"], &rows, &[9, 10, 18, 70]);
@@ -299,7 +396,9 @@ pub fn render(kind: &str, v: &Json) -> String {
             if let Some(first) = rows.first().and_then(Json::as_object) {
                 let cols: Vec<&str> = first.keys().map(String::as_str).collect();
                 let body: Vec<Vec<String>> = rows.iter().map(|r| cols.iter().map(|c| st(&r[*c])).collect()).collect();
-                o += &table(&s, &cols, &body, &vec![70; cols.len()]);
+                // long cells wrap at ~100 chars instead of being cut with "…"
+                let cap = if cols.len() == 1 { 160 } else { 100 };
+                o += &table_wrapped(&s, &cols, &body, cap);
                 o += &s.dim(&format!("  {} row(s)\n", rows.len()));
             } else {
                 o += "  (no rows)\n";

@@ -1,0 +1,45 @@
+5606fb4 add encoder test
+
+ tests/test_roundtrip.py | 5 +++++
+ 1 file changed, 5 insertions(+)
+b85ec67 pin v3 packet size; decoder supported versions
+
+ ingest/decoder.py    | 2 ++
+ telemetry/encoder.py | 2 ++
+ 2 files changed, 4 insertions(+)
+16c2304 cli sample values
+
+ telemetry/cli.py | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+940992b packet v3: add pressure
+
+ ingest/decoder.py    | 6 +++---
+ telemetry/encoder.py | 6 +++---
+ telemetry/model.py   | 1 +
+ 3 files changed, 7 insertions(+), 6 deletions(-)
+253fbe7 use network byte order
+
+ ingest/decoder.py    | 2 +-
+ telemetry/encoder.py | 2 +-
+ 2 files changed, 2 insertions(+), 2 deletions(-)
+f1a8719 doc model
+
+ telemetry/model.py | 1 +
+ 1 file changed, 1 insertion(+)
+45eda11 packet v2: add humidity
+
+ ingest/decoder.py    | 6 +++---
+ telemetry/encoder.py | 6 +++---
+ telemetry/model.py   | 1 +
+ 3 files changed, 7 insertions(+), 6 deletions(-)
+cadece4 initial telemetry packet v1
+
+ README.md               | 2 ++
+ ingest/__init__.py      | 0
+ ingest/decoder.py       | 8 ++++++++
+ telemetry/__init__.py   | 1 +
+ telemetry/cli.py        | 5 +++++
+ telemetry/encoder.py    | 8 ++++++++
+ telemetry/model.py      | 6 ++++++
+ tests/test_roundtrip.py | 0
+ 8 files changed, 30 insertions(+)

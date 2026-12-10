@@ -14,9 +14,9 @@ use serde::Serialize;
 
 use crate::db::{self, floats, i, list, map, params, s};
 use crate::embed;
-use parse::{ImportRef, ParsedFile};
+use parse::{ImportRef, ParsedFile, ReExport};
 
-pub const SKIP_DIRS: &[&str] = &["target", "node_modules", ".git", "dist", "build", "__pycache__", ".venv", "venv"];
+pub const SKIP_DIRS: &[&str] = &["target", "node_modules", ".git", "dist", "build", "__pycache__", ".venv", "venv", "vendor"];
 const MAX_FILE_BYTES: u64 = 512 * 1024;
 const BATCH: usize = 2_000;
 
@@ -139,10 +139,29 @@ struct Resolver<'a> {
     crate_roots: HashMap<String, String>,
     /// suffix (e.g. `relate/__init__.py`) → files
     py_suffix: HashMap<String, Vec<String>>,
+    /// Rust file → names it defines at module level (symbols + other items)
+    rust_defs: HashMap<&'a str, HashSet<&'a str>>,
+    /// Rust file → its `pub use` re-exports
+    rust_reexports: HashMap<&'a str, &'a [ReExport]>,
+    /// (module dir, module path) from `go.mod`, longest module path first
+    go_mods: Vec<(String, String)>,
+    /// Go package dir → its non-test `.go` files
+    go_pkgs: HashMap<String, Vec<String>>,
+    /// `b/C.java`, `a/b/C.java`, … → files
+    java_suffix: HashMap<String, Vec<String>>,
+    /// Java package dir → `.java` files
+    java_dirs: HashMap<String, Vec<String>>,
 }
 
+fn dir_of(p: &str) -> &str {
+    p.rsplit_once('/').map(|(d, _)| d).unwrap_or("")
+}
+
+/// Max re-export hops followed from a `use` target (`lib.rs → ast/mod.rs → ast/expr.rs`).
+const MAX_REEXPORT_DEPTH: usize = 3;
+
 impl<'a> Resolver<'a> {
-    fn new(files: &'a HashSet<String>, crates: &'a BTreeMap<String, String>) -> Self {
+    fn new(files: &'a HashSet<String>, crates: &'a BTreeMap<String, String>, recs: &'a [FileRec], mut go_mods: Vec<(String, String)>) -> Self {
         let mut crate_roots = HashMap::new();
         for (dir, name) in crates {
             for root in ["src/lib.rs", "src/main.rs", "lib.rs"] {
@@ -163,7 +182,39 @@ impl<'a> Resolver<'a> {
         for v in py_suffix.values_mut() {
             v.sort();
         }
-        Self { files, crates, crate_roots, py_suffix }
+        let mut rust_defs: HashMap<&str, HashSet<&str>> = HashMap::new();
+        let mut rust_reexports: HashMap<&str, &[ReExport]> = HashMap::new();
+        let mut go_pkgs: HashMap<String, Vec<String>> = HashMap::new();
+        let mut java_suffix: HashMap<String, Vec<String>> = HashMap::new();
+        let mut java_dirs: HashMap<String, Vec<String>> = HashMap::new();
+        for r in recs {
+            match r.language {
+                "rust" => {
+                    let defs = rust_defs.entry(r.path.as_str()).or_default();
+                    defs.extend(r.parsed.symbols.iter().filter(|s| s.container.is_none()).map(|s| s.name.as_str()));
+                    defs.extend(r.parsed.items.iter().map(String::as_str));
+                    if !r.parsed.reexports.is_empty() {
+                        rust_reexports.insert(r.path.as_str(), r.parsed.reexports.as_slice());
+                    }
+                }
+                "go" if !r.path.ends_with("_test.go") => {
+                    go_pkgs.entry(dir_of(&r.path).to_string()).or_default().push(r.path.clone());
+                }
+                "java" => {
+                    let parts: Vec<&str> = r.path.split('/').collect();
+                    for k in 1..=parts.len() {
+                        java_suffix.entry(parts[parts.len() - k..].join("/")).or_default().push(r.path.clone());
+                    }
+                    java_dirs.entry(dir_of(&r.path).to_string()).or_default().push(r.path.clone());
+                }
+                _ => {}
+            }
+        }
+        for v in go_pkgs.values_mut().chain(java_suffix.values_mut()).chain(java_dirs.values_mut()) {
+            v.sort();
+        }
+        go_mods.sort_by(|a, b| b.1.len().cmp(&a.1.len()).then(a.0.cmp(&b.0)));
+        Self { files, crates, crate_roots, py_suffix, rust_defs, rust_reexports, go_mods, go_pkgs, java_suffix, java_dirs }
     }
 
     /// Directory holding a Rust module's children.
@@ -181,6 +232,18 @@ impl<'a> Resolver<'a> {
             .find(|c| self.files.contains(c))
     }
 
+    /// `mod name;`, honouring `#[path = ".."]` (relative to the declaring
+    /// file's directory, as rustc does for non-inline modules).
+    fn mod_decl(&self, file: &str, name: &str, path: Option<&str>) -> Option<String> {
+        match path {
+            Some(p) => {
+                let cand = normalize(&Path::new(dir_of(file)).join(p));
+                self.files.contains(&cand).then_some(cand)
+            }
+            None => self.child_mod(file, name),
+        }
+    }
+
     fn parent_mod(&self, file: &str) -> Option<String> {
         let d = Self::mod_dir(file);
         let parent_dir = Path::new(&d).parent()?.to_string_lossy().to_string();
@@ -195,17 +258,27 @@ impl<'a> Resolver<'a> {
         candidates.into_iter().find(|c| self.files.contains(c) && c != file)
     }
 
-    fn resolve(&self, from: &str, imp: &ImportRef) -> Option<String> {
-        let target = match imp {
-            ImportRef::RustMod(name) => self.child_mod(from, name),
+    /// Every file an import points at (several for re-exported Rust items,
+    /// Go packages and Java wildcard imports). Never includes `from`.
+    fn resolve(&self, from: &str, imp: &ImportRef) -> Vec<String> {
+        let mut out: Vec<String> = match imp {
+            ImportRef::RustMod(name) => self.child_mod(from, name).into_iter().collect(),
+            ImportRef::RustModAt { name, path, .. } => self.mod_decl(from, name, path.as_deref()).into_iter().collect(),
             ImportRef::RustUse(segs) => self.resolve_rust_use(from, segs),
-            ImportRef::Py(dots, module) => self.resolve_py(from, *dots, module),
-            ImportRef::Js(spec) => self.resolve_js(from, spec),
-        }?;
-        (target != from).then_some(target)
+            ImportRef::Py(dots, module) => self.resolve_py(from, *dots, module).into_iter().collect(),
+            ImportRef::Js(spec) => self.resolve_js(from, spec).into_iter().collect(),
+            ImportRef::Go(spec) => self.resolve_go(spec),
+            ImportRef::Java(spec) => self.resolve_java(from, spec),
+        };
+        out.retain(|t| t != from);
+        out.sort();
+        out.dedup();
+        out
     }
 
-    fn resolve_rust_use(&self, from: &str, segs: &[String]) -> Option<String> {
+    /// Walk a `use` path through module files: the deepest module file
+    /// reached and the index of the first segment not consumed as a module.
+    fn walk_rust_use(&self, from: &str, segs: &[String]) -> Option<(String, usize)> {
         let first = segs.first()?;
         let mut cur: String = match first.as_str() {
             "crate" => {
@@ -224,17 +297,81 @@ impl<'a> Resolver<'a> {
                 })?,
             },
         };
+        let mut k = 1;
         for seg in &segs[1..] {
             if seg == "super" {
                 cur = self.parent_mod(&cur).unwrap_or(cur);
+                k += 1;
                 continue;
             }
             match self.child_mod(&cur, seg) {
-                Some(next) => cur = next,
+                Some(next) => {
+                    cur = next;
+                    k += 1;
+                }
                 None => break,
             }
         }
-        Some(cur)
+        Some((cur, k))
+    }
+
+    fn defines(&self, file: &str, name: &str) -> bool {
+        self.rust_defs.get(file).is_some_and(|d| d.contains(name))
+    }
+
+    /// `use krate::{Item}` → the module file reached, plus — when that file
+    /// only re-exports `Item` (`pub use defs::*;` / `pub use defs::Item;`) —
+    /// the file(s) that actually define it.
+    fn resolve_rust_use(&self, from: &str, segs: &[String]) -> Vec<String> {
+        let Some((cur, k)) = self.walk_rust_use(from, segs) else { return Vec::new() };
+        let mut out = vec![cur.clone()];
+        if let Some(name) = segs.get(k) {
+            if !self.defines(&cur, name) {
+                self.find_reexport(&cur, name, 0, &mut out);
+            }
+        }
+        out
+    }
+
+    /// Follow `file`'s `pub use` items to the definer of `name`; pushes the
+    /// definer (and returns true) when found.
+    fn find_reexport(&self, file: &str, name: &str, depth: usize, out: &mut Vec<String>) -> bool {
+        if depth >= MAX_REEXPORT_DEPTH {
+            return false;
+        }
+        let Some(res) = self.rust_reexports.get(file) else { return false };
+        // explicit `pub use path::Name [as Alias]` wins over globs (Rust shadowing)
+        for r in res.iter().filter(|r| !r.glob) {
+            let exported = r.alias.as_deref().or(r.path.last().map(String::as_str));
+            if exported != Some(name) {
+                continue;
+            }
+            let Some((f, k)) = self.walk_rust_use(file, &r.path) else { continue };
+            if f == file {
+                continue;
+            }
+            if let Some(inner) = r.path.get(k) {
+                if !self.defines(&f, inner) && self.find_reexport(&f, inner, depth + 1, out) {
+                    return true;
+                }
+            }
+            out.push(f);
+            return true;
+        }
+        for r in res.iter().filter(|r| r.glob) {
+            let Some((f, k)) = self.walk_rust_use(file, &r.path) else { continue };
+            if f == file || k < r.path.len() {
+                continue; // glob over an enum / external path
+            }
+            if self.defines(&f, name) {
+                out.push(f);
+                return true;
+            }
+            if self.find_reexport(&f, name, depth + 1, out) {
+                return true;
+            }
+        }
+        false
     }
 
     fn resolve_py(&self, from: &str, dots: usize, module: &str) -> Option<String> {
@@ -281,6 +418,97 @@ impl<'a> Resolver<'a> {
         }
         cands.into_iter().find(|c| self.files.contains(c))
     }
+
+    /// Module-internal Go import → every non-test file of that package dir.
+    fn resolve_go(&self, spec: &str) -> Vec<String> {
+        for (dir, module) in &self.go_mods {
+            let rest = if spec == module {
+                ""
+            } else if let Some(r) = spec.strip_prefix(module.as_str()).and_then(|r| r.strip_prefix('/')) {
+                r
+            } else {
+                continue;
+            };
+            let pkg = if rest.is_empty() { dir.clone() } else { join(dir, rest) };
+            return self.go_pkgs.get(&pkg).cloned().unwrap_or_default();
+        }
+        Vec::new()
+    }
+
+    fn java_class(&self, from: &str, rel: &str) -> Option<String> {
+        self.java_suffix.get(&format!("{rel}.java"))?.iter().max_by_key(|p| common_prefix(p, from)).cloned()
+    }
+
+    /// `a.b.C` → `…/a/b/C.java`; `a.b.*` → the package's files; static and
+    /// nested-class imports fall back to the enclosing top-level class.
+    fn resolve_java(&self, from: &str, spec: &str) -> Vec<String> {
+        if let Some(pkg) = spec.strip_suffix(".*") {
+            let rel = pkg.replace('.', "/");
+            let tail = format!("/{rel}");
+            let best = self
+                .java_dirs
+                .iter()
+                .filter(|(d, _)| **d == rel || d.ends_with(&tail))
+                .max_by_key(|(d, _)| (common_prefix(d, from), std::cmp::Reverse(d.len()), std::cmp::Reverse((*d).clone())));
+            if let Some((_, fs)) = best {
+                return fs.clone();
+            }
+            return self.java_class(from, &rel).into_iter().collect(); // `import static a.b.C.*`
+        }
+        let segs: Vec<&str> = spec.split('.').collect();
+        for n in (2.max(segs.len().saturating_sub(2))..=segs.len()).rev() {
+            if let Some(f) = self.java_class(from, &segs[..n].join("/")) {
+                return vec![f];
+            }
+        }
+        Vec::new()
+    }
+}
+
+/// `go.mod` files next to (or above) Go sources → (module dir, module path).
+fn go_modules(repo: &Path, files: &[String]) -> Vec<(String, String)> {
+    let mut dirs: BTreeSet<String> = BTreeSet::new();
+    for f in files.iter().filter(|f| f.ends_with(".go")) {
+        let mut p = Path::new(f).parent();
+        while let Some(d) = p {
+            dirs.insert(d.to_string_lossy().to_string());
+            p = d.parent();
+        }
+    }
+    let mut out = Vec::new();
+    for d in dirs {
+        let Ok(txt) = std::fs::read_to_string(repo.join(&d).join("go.mod")) else { continue };
+        for line in txt.lines() {
+            let line = line.split("//").next().unwrap_or("").trim();
+            if let Some(m) = line.strip_prefix("module ").or_else(|| line.strip_prefix("module\t")) {
+                let m = m.trim().trim_matches('"').trim();
+                if !m.is_empty() {
+                    out.push((d.clone(), m.to_string()));
+                }
+                break;
+            }
+        }
+    }
+    out
+}
+
+/// Path/name conventions for test code across the supported languages.
+pub fn is_test_path(path: &str) -> bool {
+    let p = format!("/{path}");
+    if p.contains("/tests/") || p.contains("/test/") || p.contains("/__tests__/") {
+        return true;
+    }
+    let name = path.rsplit('/').next().unwrap_or(path);
+    const SUFFIXES: &[&str] = &[
+        "_test.rs", "_tests.rs", "_test.py", "_tests.py", "_test.go", "Test.java", "Tests.java",
+    ];
+    if SUFFIXES.iter().any(|s| name.ends_with(s)) || (name.starts_with("test_") && name.ends_with(".py")) {
+        return true;
+    }
+    // foo.test.ts, foo.spec.js, foo.test.tsx, …
+    let mut parts = name.rsplitn(3, '.');
+    let (ext, mid) = (parts.next().unwrap_or(""), parts.next().unwrap_or(""));
+    parts.next().is_some() && matches!(mid, "test" | "spec") && matches!(ext, "ts" | "tsx" | "js" | "jsx" | "mjs" | "cjs")
 }
 
 fn common_prefix(a: &str, b: &str) -> usize {
@@ -356,15 +584,27 @@ pub fn index_repo(repo: &Path, db_path: &str, opts: &IndexOptions) -> Result<Ind
     };
 
     // ---- imports
-    let resolver = Resolver::new(&file_set, &crates);
+    let go_mods = go_modules(&repo, &paths);
+    let resolver = Resolver::new(&file_set, &crates, &recs, go_mods);
     let mut imports: BTreeSet<(String, String)> = BTreeSet::new();
+    // Rust module tree: child file → [(declaring file, declared under #[cfg(test)])]
+    let mut mod_parents: BTreeMap<String, Vec<(String, bool)>> = BTreeMap::new();
     for r in &recs {
         for imp in &r.parsed.imports {
-            if let Some(t) = resolver.resolve(&r.path, imp) {
+            let decl_test = match imp {
+                ImportRef::RustMod(_) => Some(false),
+                ImportRef::RustModAt { cfg_test, .. } => Some(*cfg_test),
+                _ => None,
+            };
+            for t in resolver.resolve(&r.path, imp) {
+                if let Some(cfg_test) = decl_test {
+                    mod_parents.entry(t.clone()).or_default().push((r.path.clone(), cfg_test));
+                }
                 imports.insert((r.path.clone(), t));
             }
         }
     }
+    let test_files = test_files(&recs, &mod_parents);
     let mut imports_of: HashMap<&str, HashSet<&str>> = HashMap::new();
     for (a, b) in &imports {
         imports_of.entry(a.as_str()).or_default().insert(b.as_str());
@@ -403,6 +643,9 @@ pub fn index_repo(repo: &Path, db_path: &str, opts: &IndexOptions) -> Result<Ind
         for c in &r.parsed.calls {
             let Some(&caller) = sym_ids[fi].get(c.caller) else { continue };
             let Some(cands) = by_name.get(c.name.as_str()) else { continue };
+            // Go/Java: files of the same package see each other without imports
+            let same_pkg = matches!(r.language, "go" | "java");
+            let rdir = dir_of(&r.path);
             let generic = GENERIC_NAMES.contains(&c.name.as_str());
             let same_file: Vec<usize> = cands.iter().copied().filter(|&g| syms[g].file == r.path).collect();
             let pick = if let Some(q) = &c.qualifier {
@@ -419,7 +662,11 @@ pub fn index_repo(repo: &Path, db_path: &str, opts: &IndexOptions) -> Result<Ind
                 let via_import: Vec<usize> = cands
                     .iter()
                     .copied()
-                    .filter(|&g| imported.map(|s| s.contains(syms[g].file)).unwrap_or(false))
+                    .filter(|&g| {
+                        let f = syms[g].file;
+                        imported.map(|s| s.contains(f)).unwrap_or(false)
+                            || (same_pkg && dir_of(f) == rdir && parse::language_of(f) == Some(r.language))
+                    })
                     .collect();
                 if via_import.len() == 1 {
                     Some(via_import[0])
@@ -468,12 +715,13 @@ pub fn index_repo(repo: &Path, db_path: &str, opts: &IndexOptions) -> Result<Ind
                 ("language", s(r.language)),
                 ("loc", i(r.loc as i64)),
                 ("crate", s(&r.krate)),
+                ("is_test", Value::Bool(test_files.contains(r.path.as_str()))),
                 ("churn", i(*hist.churn.get(&r.path).unwrap_or(&0) as i64)),
                 ("lm", hist.last_modified.get(&r.path).map(|t| s(iso(*t))).unwrap_or(Value::Null)),
             ])
         })
         .collect();
-    write_batches(&mut conn, "UNWIND $rows AS r CREATE (:File {path: r.path, language: r.language, loc: r.loc, crate: r.crate, churn_count: r.churn, last_modified: CASE WHEN r.lm IS NULL THEN null ELSE datetime(r.lm) END})", file_rows)?;
+    write_batches(&mut conn, "UNWIND $rows AS r CREATE (:File {path: r.path, language: r.language, loc: r.loc, crate: r.crate, is_test: r.is_test, churn_count: r.churn, last_modified: CASE WHEN r.lm IS NULL THEN null ELSE datetime(r.lm) END})", file_rows)?;
 
     let mut sym_rows = Vec::with_capacity(syms.len());
     for (fi, r) in recs.iter().enumerate() {
@@ -559,6 +807,29 @@ pub fn index_repo(repo: &Path, db_path: &str, opts: &IndexOptions) -> Result<Ind
     summary.file_bytes = file_size(db_path);
     summary.elapsed_ms = t0.elapsed().as_millis();
     Ok(summary)
+}
+
+/// Test files: path/name conventions, plus Rust files reachable only through
+/// `#[cfg(test)] mod …;` declarations (directly or via other test modules).
+fn test_files<'a>(recs: &'a [FileRec], mod_parents: &BTreeMap<String, Vec<(String, bool)>>) -> HashSet<&'a str> {
+    let mut out: HashSet<&str> = recs.iter().filter(|r| is_test_path(&r.path)).map(|r| r.path.as_str()).collect();
+    loop {
+        let mut changed = false;
+        for r in recs {
+            if out.contains(r.path.as_str()) {
+                continue;
+            }
+            if let Some(parents) = mod_parents.get(&r.path) {
+                if parents.iter().all(|(p, cfg_test)| *cfg_test || out.contains(p.as_str())) {
+                    out.insert(r.path.as_str());
+                    changed = true;
+                }
+            }
+        }
+        if !changed {
+            return out;
+        }
+    }
 }
 
 pub fn file_size(p: &str) -> u64 {
