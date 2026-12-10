@@ -13,13 +13,13 @@ relate --database data/relate-repo.rl "MATCH (n) RETURN labels(n), count(*) ORDE
 
 > "Coding agents edit files blind. RepoCortex gives them a brain: the whole relatedb/relate codebase, its git history and what agents have learned, in one 22-megabyte Relate file. That's the official relate CLI reading it: 44 thousand nodes, 132 thousand edges, no server."
 
-**0:12–0:30 · Blast radius**
+**0:12–0:30 · Blast radius and the hidden trap**
 
 ```bash
-./target/release/repocortex demo | head -14
+./target/release/repocortex query blast-radius relate/relate-executor/src/exec/scope/mod.rs | tail -14
 ```
 
-> "Before touching the executor's scope module, an agent asks what breaks. RepoCortex walks IMPORTS and CALLS, unions them with git co-change, and flags hidden traps: files that always change together but have no static link. Two hundred impacted files in about 50 milliseconds."
+> "Before touching the executor's scope module, an agent asks what breaks. RepoCortex walks IMPORTS and CALLS, unions them with git co-change, and in 55 milliseconds finds the trap: the planner's names.rs, in a different crate, with no import or call between them, had to change in the same two fixes. Another agent already left a warning there, and it shows up before the edit, not after the bug."
 
 **0:30–0:48 · Bi-temporal memory**
 
@@ -47,12 +47,14 @@ relate --database data/relate-repo.rl "MATCH (n) RETURN labels(n), count(*) ORDE
 
 > "It's an MCP server: blast_radius, recall_lessons, record_lesson and four more. Relate's own read-only MCP server shares the same file."
 
-**1:12–1:35 · Browser** (switch to the browser tab)
+**1:12–1:35 · Browser** (switch to the browser tab, press **▶ Play the 60-second story**)
 
-1. Click **💥 Blast Radius**. The graph lights up. *"This is Relate compiled to WebAssembly, running these Cypher queries live in the tab."*
-2. Click **🪤 Hidden Co-Change Traps**. *"error.rs, classification.rs and the CLI's errors.rs: change one, change all three, with no import between them."*
-3. Drag the **time-travel** slider from Nov 8 to now. *"What did agents believe on November 8? Watch the corrections replace the wrong beliefs."*
-4. Type `is it safe to delete WAL files?` → **Recall**. *"The same embedder runs in the browser and drives a vector index search in WASM."*
+The story mode runs each beat as a live query and zooms the graph to it, so you can just narrate over it (→ to skip ahead):
+
+1. Hotspots, then blast radius. *"This is Relate compiled to WebAssembly, running these Cypher queries live in the tab."*
+2. The hidden trap. *"Same trap, same warning, now in the browser."*
+3. Time travel replays November. *"What did agents believe on any date? Watch corrections close the wrong beliefs."*
+4. Recall. *"The question is embedded in the browser by a bit-exact port of the Rust embedder and sent to a filtered vector index in WASM. The old advice can't come back."*
 
 **1:35–1:40 · Close**
 

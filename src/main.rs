@@ -5,7 +5,7 @@ use anyhow::Result;
 use clap::{Parser, Subcommand};
 use serde_json::{json, Value as Json};
 
-use repocortex::{db, export, indexer, mcp, memory, queries, seed, swarm};
+use repocortex::{db, export, indexer, mcp, memory, queries, render, seed, swarm};
 
 const DEFAULT_DB: &str = "data/relate-repo.rl";
 
@@ -35,6 +35,9 @@ enum Cmd {
     Query {
         #[arg(long, default_value = DEFAULT_DB, global = true)]
         db: String,
+        /// Print the raw JSON result instead of the human-readable view
+        #[arg(long, global = true)]
+        json: bool,
         #[command(subcommand)]
         q: Query,
     },
@@ -161,7 +164,13 @@ fn main() -> Result<()> {
             }
             print(&out);
         }
-        Cmd::Query { db: path, q } => {
+        Cmd::Query { db: path, json, q } => {
+            let kind = match &q {
+                Query::Stats => "stats", Query::BlastRadius { .. } => "blast", Query::Recall { .. } => "recall",
+                Query::Record { .. } => "record", Query::Hotspots { .. } => "hotspots", Query::History { .. } => "history",
+                Query::WhyCoupled { .. } => "why", Query::Timeline { .. } => "timeline", Query::Symbols { .. } => "symbols",
+                Query::Cypher { .. } => "cypher",
+            };
             let write = matches!(q, Query::Record { .. });
             let database = if write { db::open(&path)? } else { db::open_read_only(&path)? };
             let mut c = database.connect()?;
@@ -191,7 +200,7 @@ fn main() -> Result<()> {
             if write {
                 database.checkpoint()?;
             }
-            print(&out);
+            if json { print(&out) } else { print!("{}", render::render(kind, &out)) }
         }
         Cmd::Mcp { db: path } => {
             eprintln!("[mcp] repocortex MCP server on stdio, store {path}");
@@ -229,30 +238,23 @@ fn main() -> Result<()> {
 fn demo(path: &str) -> Result<()> {
     let database = db::open_read_only(path)?;
     let mut c = database.connect()?;
-    let h = |t: &str| println!("\n\x1b[1;36m━━ {t} ━━\x1b[0m");
-    h("Store");
-    let st = db::stats(&mut c)?;
-    println!("{} nodes, {} edges in {} ({:.1} MB)", st["nodes"], st["edges"], path, indexer::file_size(path) as f64 / 1_048_576.0);
-    h("Risk hotspots");
-    let hot = queries::risk_hotspots(&mut c, 5)?;
-    for r in hot["hotspots"].as_array().unwrap() {
-        println!("  {:>7}  {}  (churn {}, fan-in {}, lessons {})", r["risk"], r["file"].as_str().unwrap_or(""), r["churn"], r["fan_in"], r["active_lessons"]);
-    }
+    let sty = render::Style::detect();
+    let h = |n: u8, t: &str| println!("\n{}\n", sty.bold(&sty.cyan(&format!("━━ {n}. {t} ━━"))));
+    h(1, "What is in the store");
+    println!("{}", render::render("stats", &db::stats(&mut c)?));
+    h(2, "Where will it hurt? (git churn × fan-in × agent lessons)");
+    let hot = queries::risk_hotspots(&mut c, 8)?;
+    println!("{}", render::render("hotspots", &hot));
     let top = hot["hotspots"][0]["file"].as_str().unwrap_or("").to_string();
-    h(&format!("Blast radius of {top}"));
-    let br = queries::blast_radius(&mut c, &top, 2)?;
-    println!("  {} impacted files, {} hidden co-change traps, {} active warnings ({} ms)", br["impacted_files"], br["hidden_co_change_traps"], br["active_warnings"], br["elapsed_ms"]);
-    for r in br["impact"].as_array().unwrap().iter().take(5) {
-        println!("  {:>6}  {}  {}", r["score"], r["file"].as_str().unwrap_or(""), r["via"]);
-    }
-    h("Recall: \"fsync ordering before acknowledging a commit\"");
-    let rc = queries::recall_lessons(&mut c, "fsync ordering before acknowledging a commit", None, 3)?;
-    for r in rc["results"].as_array().unwrap() {
-        println!("  {:.3}  [{}] {} — {}", r["final_score"].as_f64().unwrap_or(0.0), r["severity"].as_str().unwrap_or(""), r["file"].as_str().unwrap_or(""), r["summary"].as_str().unwrap_or(""));
-    }
-    h("Bi-temporal audit trail (SUPERSEDES)");
-    for r in db::rows(&mut c, "MATCH (n:Lesson)-[:SUPERSEDES]->(o:Lesson) RETURN o.summary AS before, n.summary AS now, toString(o.closedAt) AS closedAt ORDER BY closedAt", Default::default())? {
-        println!("  was: {}\n  now: {}  (closed {})\n", r["before"].as_str().unwrap_or(""), r["now"].as_str().unwrap_or(""), r["closedAt"].as_str().unwrap_or(""));
+    h(3, "Before an agent edits the #1 hotspot: blast radius");
+    println!("{}", render::render("blast", &queries::blast_radius(&mut c, &top, 2)?));
+    h(4, "Recall what other agents learned (vector search + graph proximity)");
+    println!("{}", render::render("recall", &queries::recall_lessons(&mut c, "is it safe to delete WAL files to save disk space?", None, 3)?));
+    h(5, "Bi-temporal audit trail: what did we believe, and when did it change?");
+    for r in db::rows(&mut c, "MATCH (n:Lesson)-[:SUPERSEDES]->(o:Lesson) RETURN o.summary AS before, n.summary AS now, n.agent_id AS agent, toString(o.closedAt) AS closedAt ORDER BY closedAt", Default::default())? {
+        println!("  {} {}", sty.dim(&render::day(&r["closedAt"])), sty.magenta(r["agent"].as_str().unwrap_or("")));
+        println!("    {} {}", sty.red("was"), render::trunc(r["before"].as_str().unwrap_or(""), 110));
+        println!("    {} {}\n", sty.green("now"), render::trunc(r["now"].as_str().unwrap_or(""), 110));
     }
     Ok(())
 }

@@ -8,5 +8,6 @@ pub mod indexer;
 pub mod mcp;
 pub mod memory;
 pub mod queries;
+pub mod render;
 pub mod seed;
 pub mod swarm;

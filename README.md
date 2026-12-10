@@ -1,27 +1,59 @@
 # RepoCortex
 
-**Before your coding agent edits a file, it should know what breaks, what changed with it last time, and what other agents already got wrong there.** RepoCortex puts a repository's code topology, its git history and a bi-temporal multi-agent memory into one Relate `.rl` file. Agents query it over MCP, from the CLI, or in the browser through Relate's WebAssembly build. No server, no API keys, nothing to deploy.
+**Your coding agent is about to edit a file. RepoCortex tells it what breaks, what silently changes with it, and what other agents already got wrong there, from one 22 MB Relate file with no server.**
 
-The committed store [`data/relate-repo.rl`](data/relate-repo.rl) indexes **[relatedb/relate](https://github.com/relatedb/relate) itself** (the last 250 commits):
+![60-second story mode: hotspots, blast radius, a hidden cross-crate trap, bi-temporal time travel and semantic recall, all running in Relate WASM](docs/img/story.gif)
+
+<sub>The web explorer's built-in **▶ Play the 60-second story** (`web/`, open with `?story=1`). Every frame is a real Cypher query executed by `@relate/relate-wasm` in the browser.</sub>
+
+### Try it in 60 seconds
+
+```bash
+cargo build --release && ./target/release/repocortex demo     # narrated tour on the committed store
+cd web && npm install && npm run dev                           # open the URL, press "Play the story"
+```
+
+### The moment it pays off
+
+An agent is about to change `relate-executor/src/exec/scope/mod.rs`, the riskiest file in [relatedb/relate](https://github.com/relatedb/relate). The import graph names its dependents. It does **not** show that `relate-planner/src/names.rs`, in another crate with no import or call between the two, had to change in the same two commits (REL8-2508, REL8-3139). RepoCortex mines that from git, flags it as a **hidden trap**, and attaches the warning another agent recorded there, in 55 ms:
+
+```text
+$ repocortex query blast-radius relate/relate-executor/src/exec/scope/mod.rs
+💥 Blast radius of relate/relate-executor/src/exec/scope/mod.rs
+  209 impacted files · 5 hidden co-change traps · 1 active agent warnings
+  ...
+  ⚠ Hidden traps: no IMPORTS or CALLS, but git says they change together
+    relate/relate-planner/src/names.rs  co-changed 2x (confidence 0.4)
+    ...
+  🧠 Active agent warnings on impacted files
+    HIGH     scope.star-exports  relate/relate-planner/src/names.rs
+             CALL / RETURN * scope exports are decided twice: relate-planner names.rs
+             (call_subquery_export_columns) and the executor's exec/scope/mod.rs. ...
+  ⏱  55.31 ms on Relate
+```
+
+When that agent later learns something better, it records a correction. Relate closes the old belief and links `SUPERSEDES` in the same transaction, and the filtered vector index makes sure the outdated advice never comes back in recall.
+
+### At a glance
+
+The committed store [`data/relate-repo.rl`](data/relate-repo.rl) indexes **relatedb/relate itself** (the last 250 commits):
 
 | | |
 |---|---|
 | Store | **22.3 MB**, single file, Relate `.rl` bundle (Parquet snapshot + empty WAL) |
 | Nodes | **44,035**: 40,587 `Symbol` · 3,161 `File` · 250 `Commit` · 16 `Episode` · 16 `Lesson` · 5 `Author` |
 | Relationships | **132,456**: 72,592 `CALLS` · 40,587 `CONTAINS` · 12,298 `IMPORTS` · 5,685 `MODIFIED` · 981 `CO_CHANGED_WITH` · 250 `AUTHORED` · 27 `APPLIES_TO` · 16 `FROM` · 16 `TOUCHED` · 4 `SUPERSEDES` |
-| Full re-index | 3,161 files parsed (2,897 with `syn`) + git log + batched transactions in **~12 s** |
+| Full re-index | 3,161 files parsed (2,897 with `syn`) + git log + batched transactions in **~12–18 s** |
 | Point read (in-process) | **p50 21 µs · p95 31 µs** on the 44k-node store |
 | 1-hop memory read | **p50 38 µs · p95 66 µs** |
-| `recall_lessons` (filtered vector search + graph re-rank) | **6.6 ms** |
+| `recall_lessons` (filtered vector search + graph re-rank) | **1.5–7 ms** |
 | `blast_radius` (imports ∪ calls ∪ co-change ∪ warnings) | **~55–70 ms** over 132k edges |
 | 4-agent swarm | 40/40 transactions committed, **6–13 write-write conflicts retried, 0 lost writes** |
-| Browser | 9.5 MB Relate WASM boots in **~80 ms** and loads the 504-node core subgraph in **~220 ms**. All Cypher runs client-side in 1–35 ms |
-
-![Semantic recall running in the browser](docs/img/recall.png)
+| Browser | 9.5 MB Relate WASM boots in **~90 ms** and loads the 504-node core subgraph in **~230 ms**. All Cypher runs client-side in 1–35 ms |
 
 ## Use case
 
-Coding agents (Claude Code, Cursor, Codex, ...) work on large repositories with almost no memory and very little sense of structure. They edit `wal.rs` without knowing that 150 files depend on it, or that `checkpoint.rs` changed together with it in four of the last five commits even though neither imports the other. They also repeat mistakes another agent already found and wrote up, or keep acting on a note that was later corrected.
+Coding agents (Claude Code, Cursor, Codex, ...) work on large repositories with almost no memory and very little sense of structure. They edit a file without knowing which files depend on it, or that a file in another crate has changed together with it every time even though neither imports the other. They also repeat mistakes another agent already found and wrote up, or keep acting on a note that was later corrected.
 
 RepoCortex answers three questions before an agent touches a file:
 
@@ -71,7 +103,8 @@ You need Rust (the pinned `rust-toolchain.toml` makes `rustup` fetch 1.99.1, whi
 ```bash
 git clone <this repo> repocortex && cd repocortex
 cargo build --release
-./target/release/repocortex demo                                   # guided tour
+./target/release/repocortex demo                                   # narrated 5-step tour
+# every query prints readable tables; add --json for the raw structured result
 ./target/release/repocortex query blast-radius relate/relate-storage/src/wal.rs
 ./target/release/repocortex query recall "is it safe to delete WAL files to save space?" --file relate/relate-storage/src/wal.rs
 ./target/release/repocortex query history relate/relate-storage/src/vfs/bundle.rs
@@ -109,7 +142,7 @@ printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol
 cd web && npm install && npm run dev        # or: npm run build && npx vite preview
 ```
 
-Open the printed URL. The page boots Relate in WebAssembly and hydrates the exported subgraph. It offers four one-click presets (**Blast Radius**, **Hidden Co-Change Traps**, **Risk Hotspots**, **Bi-Temporal Agent Lessons**), a **time-travel slider** ("what did agents believe on date X", an as-of query on the bi-temporal fields), **semantic recall** (embedded in the browser, then `SEARCH … VECTOR INDEX` in WASM), and a free Cypher editor with timings. Click any file node for its symbols and active warnings. `web/dist/` is a static site that deploys to GitHub Pages as-is (relative `base`).
+Open the printed URL and press **▶ Play the 60-second story** (or open `/?story=1`): a captioned, auto-advancing tour that runs each query live and zooms the graph to its result. Arrow keys step through it, Esc closes it. The page boots Relate in WebAssembly and hydrates the exported subgraph. It also offers four one-click presets (**Blast Radius**, **Hidden Co-Change Traps**, **Risk Hotspots**, **Bi-Temporal Agent Lessons**), a **time-travel slider** ("what did agents believe on date X", an as-of query on the bi-temporal fields), **semantic recall** (embedded in the browser, then `SEARCH … VECTOR INDEX` in WASM), and a free Cypher editor with timings. Click any file node for its symbols and active warnings; the camera zooms to its neighbourhood. `web/dist/` is a static site that deploys to GitHub Pages as-is (relative `base`).
 
 **5. Inspect the store with the official Relate CLI**
 
@@ -129,7 +162,7 @@ relate info --database data/relate-repo.rl
 ## Where the data lives
 
 - **`data/relate-repo.rl`**: the single-file Relate store. It holds the whole topology, git history, agent memory, constraints and both vector indexes. Every CLI command, the MCP server and `relate` itself open this file.
-- **`web/public/relate-repo.seed.json`**: a 283 KB export of the core subgraph made by `repocortex export-web` from `data/relate-repo.rl`. It has the top 124 files by risk, their top 348 symbols, `IMPORTS`, `CALLS`, `CO_CHANGED_WITH`, and every `Episode`, `Lesson` (with its FLOAT32 embedding) and `SUPERSEDES` edge. The browser hydrates it into an in-memory `RelateDb`.
+- **`web/public/relate-repo.seed.json`**: a 290 KB export of the core subgraph made by `repocortex export-web` from `data/relate-repo.rl`. It has the top 124 files by risk, their top 348 symbols, `IMPORTS`, `CALLS`, `CO_CHANGED_WITH`, and every `Episode`, `Lesson` (with its FLOAT32 embedding) and `SUPERSEDES` edge. The browser hydrates it into an in-memory `RelateDb`.
 
 ---
 

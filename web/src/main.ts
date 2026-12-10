@@ -189,6 +189,9 @@ let highlightEdges: Set<GEdge> | null = null;
 let asOf: string | null = null; // ISO date for time travel
 let believedAt: Set<string> | null = null;
 let view = { x: 0, y: 0, k: 1 };
+let viewTarget: { x: number; y: number; k: number } | null = null;
+let pulse: Set<string> = new Set();
+let frame = 0;
 let hover: GNode | null = null;
 let alpha = 1;
 
@@ -317,17 +320,84 @@ function draw() {
       ctx.restore();
     }
   }
+  // pulsing rings on the node(s) the story is about
+  for (const id of pulse) {
+    const n = byId.get(id);
+    if (!n) continue;
+    const t = (frame % 90) / 90;
+    ctx.globalAlpha = 1 - t;
+    ctx.strokeStyle = n.kind === "lesson" ? "#ff5c7a" : "#ffffff";
+    ctx.lineWidth = 2 / view.k;
+    ctx.beginPath();
+    ctx.arc(n.x, n.y, n.r + (6 + 22 * t) / view.k, 0, Math.PI * 2);
+    ctx.stroke();
+  }
   ctx.globalAlpha = 1;
-  ctx.font = `${11 / view.k}px Inter, system-ui, sans-serif`;
-  ctx.fillStyle = "#c9d6e3";
+  drawLabels(w, h);
+}
+
+/** Screen-space labels, highest priority first, skipping any that would overlap. */
+function drawLabels(w: number, h: number) {
+  ctx.setTransform(window.devicePixelRatio || 1, 0, 0, window.devicePixelRatio || 1, 0, 0);
+  const cand: { n: GNode; p: number }[] = [];
   for (const n of nodes) {
-    const show = n === hover || (highlight?.has(n.id) && (n.kind === "file" || highlight.size < 40)) || (highlight === null && n.kind === "file" && n.r > 9.5);
-    if (!show || (n.kind === "lesson" && !lessonVisible(n))) continue;
-    ctx.fillText(n.label, n.x + n.r + 3 / view.k, n.y + 3 / view.k);
+    if (n.kind === "lesson" && !lessonVisible(n)) continue;
+    let p = -1;
+    if (n === hover) p = 1e6;
+    else if (pulse.has(n.id)) p = 1e5;
+    else if (highlight) { if (highlight.has(n.id)) p = n.r + (n.kind === "lesson" ? 4 : 0); }
+    else if (n.kind === "file" && n.r > 9.5) p = n.r;
+    if (p >= 0) cand.push({ n, p });
+  }
+  cand.sort((a, b) => b.p - a.p);
+  const boxes: [number, number, number, number][] = [];
+  const max = highlight ? 22 : 14;
+  ctx.font = "600 11.5px Inter, system-ui, sans-serif";
+  ctx.textBaseline = "middle";
+  let shown = 0;
+  for (const { n, p } of cand) {
+    if (shown >= max && p < 1e5) break;
+    const sx = w / 2 + view.x + n.x * view.k, sy = h / 2 + view.y + n.y * view.k;
+    if (sx < -40 || sy < 0 || sx > w || sy > h) continue;
+    const text = n.label;
+    const tw = ctx.measureText(text).width;
+    const x = sx + n.r * view.k + 6, y = sy;
+    const box: [number, number, number, number] = [x - 4, y - 9, x + tw + 4, y + 9];
+    if (p < 1e5 && boxes.some((b) => !(box[2] < b[0] || box[0] > b[2] || box[3] < b[1] || box[1] > b[3]))) continue;
+    boxes.push(box);
+    shown++;
+    ctx.globalAlpha = 0.85;
+    ctx.fillStyle = "#0b0f14";
+    ctx.beginPath();
+    ctx.roundRect(box[0], box[1], box[2] - box[0], box[3] - box[1], 4);
+    ctx.fill();
+    ctx.globalAlpha = 1;
+    ctx.fillStyle = pulse.has(n.id) ? "#ffffff" : n.kind === "lesson" ? "#ff9db0" : "#c9d6e3";
+    ctx.fillText(text, x, y);
   }
 }
 
+/** Animate the camera so that every node in `ids` (or the whole graph) is in view. */
+function focusOn(ids: Iterable<string> | null, pad = 70) {
+  const list = ids ? [...ids].map((i) => byId.get(i)).filter((n): n is GNode => !!n) : nodes;
+  if (!list.length) return;
+  let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+  for (const n of list) { x0 = Math.min(x0, n.x - n.r); y0 = Math.min(y0, n.y - n.r); x1 = Math.max(x1, n.x + n.r); y1 = Math.max(y1, n.y + n.r); }
+  const w = canvas.clientWidth, h = canvas.clientHeight;
+  const bottom = document.getElementById("story")?.hidden === false ? 200 : 40; // keep clear of the caption card
+  const k = Math.min(2.6, Math.max(0.3, Math.min((w - 2 * pad) / Math.max(x1 - x0, 1), (h - 2 * pad - bottom) / Math.max(y1 - y0, 1))));
+  viewTarget = { k, x: -((x0 + x1) / 2) * k, y: -((y0 + y1) / 2) * k - bottom / 2 };
+}
+
 function loop() {
+  frame++;
+  if (viewTarget) {
+    const e = 0.12;
+    view.x += (viewTarget.x - view.x) * e;
+    view.y += (viewTarget.y - view.y) * e;
+    view.k += (viewTarget.k - view.k) * e;
+    if (Math.abs(viewTarget.k - view.k) < 0.002 && Math.abs(viewTarget.x - view.x) < 0.5 && Math.abs(viewTarget.y - view.y) < 0.5) viewTarget = null;
+  }
   tick();
   draw();
   requestAnimationFrame(loop);
@@ -354,7 +424,7 @@ function pick(ev: MouseEvent): GNode | null {
 
 function wireCanvas() {
   let drag: { x: number; y: number; vx: number; vy: number } | null = null;
-  canvas.addEventListener("mousedown", (e) => (drag = { x: e.clientX, y: e.clientY, vx: view.x, vy: view.y }));
+  canvas.addEventListener("mousedown", (e) => { viewTarget = null; drag = { x: e.clientX, y: e.clientY, vx: view.x, vy: view.y }; });
   window.addEventListener("mouseup", () => (drag = null));
   canvas.addEventListener("mousemove", (e) => {
     if (drag) {
@@ -376,6 +446,7 @@ function wireCanvas() {
   canvas.addEventListener("mouseleave", () => { hover = null; tooltip.hidden = true; });
   canvas.addEventListener("wheel", (e) => {
     e.preventDefault();
+    viewTarget = null;
     const k = Math.min(4, Math.max(0.25, view.k * (e.deltaY < 0 ? 1.12 : 1 / 1.12)));
     const rect = canvas.getBoundingClientRect();
     const mx = e.clientX - rect.left - rect.width / 2, my = e.clientY - rect.top - rect.height / 2;
@@ -385,7 +456,7 @@ function wireCanvas() {
   }, { passive: false });
   canvas.addEventListener("click", (e) => {
     const n = pick(e);
-    if (!n) { highlight = null; highlightEdges = null; return; }
+    if (!n) { highlight = null; highlightEdges = null; pulse = new Set(); return; }
     if (n.kind === "file") {
       setPreset(null);
       runInEditor(`MATCH (f:File {path: '${n.id}'})
@@ -399,6 +470,8 @@ RETURN f.path AS file, f.churn_count AS churn, f.fan_in AS fan_in,
       for (const e of edges) if (e.a === n || e.b === n) { nb.add(e.a.id); nb.add(e.b.id); es.add(e); }
       highlight = nb;
       highlightEdges = es;
+      pulse = new Set([n.id]);
+      focusOn(nb);
     }
   });
 }
@@ -410,7 +483,7 @@ function esc(s: string) {
 }
 
 function cell(v: unknown): string {
-  if (v === null || v === undefined) return '<span style="color:#4b5b6e">null</span>';
+  if (v === null || v === undefined) return '<span style="color:#4b5b6e">—</span>';
   if (Array.isArray(v)) {
     if (v.length > 12 && v.every((x) => typeof x === "number")) return `[${v.length} floats]`;
     return esc(v.filter((x) => x !== null).join(", "));
@@ -437,8 +510,10 @@ function render(r: Result) {
     resultsEl.innerHTML = '<div class="explain">No rows.</div>';
     return;
   }
-  const head = r.columns.map((c) => `<th>${esc(c)}</th>`).join("");
-  const body = r.rows.map((row) => "<tr>" + r.columns.map((c) => {
+  // `id` columns exist so the graph can highlight rows; they are noise in the table
+  const cols = r.columns.length > 1 ? r.columns.filter((c) => c !== "id") : r.columns;
+  const head = cols.map((c) => `<th>${esc(c)}</th>`).join("");
+  const body = r.rows.map((row) => "<tr>" + cols.map((c) => {
     const v = row[c];
     if (c === "status" && typeof v === "string") return `<td><span class="badge ${v}">${v}</span></td>`;
     const short = typeof v === "string" && v.length <= 28 && !v.includes(" ");
@@ -450,6 +525,7 @@ function render(r: Result) {
 
 /** Highlight every graph node whose id appears in the result rows. */
 function highlightFrom(r: Result, kinds?: GEdge["kind"][]) {
+  pulse = new Set();
   if (r.error || !r.rows.length) { highlight = null; highlightEdges = null; return; }
   const ids = new Set<string>();
   const visit = (v: unknown) => {
@@ -457,13 +533,14 @@ function highlightFrom(r: Result, kinds?: GEdge["kind"][]) {
     else if (Array.isArray(v)) v.forEach(visit);
   };
   r.rows.forEach((row) => Object.values(row).forEach(visit));
-  if (!ids.size) { highlight = null; highlightEdges = null; return; }
+  if (!ids.size) { highlight = null; highlightEdges = null; focusOn(null); return; }
   const es = new Set<GEdge>();
   for (const e of edges) {
     if (ids.has(e.a.id) && ids.has(e.b.id) && (!kinds || kinds.includes(e.kind))) es.add(e);
   }
   highlight = ids;
   highlightEdges = es;
+  focusOn(ids);
 }
 
 function runInEditor(query: string, title: string, explain: string, kinds?: GEdge["kind"][], p: Record<string, unknown> = {}) {
@@ -492,6 +569,8 @@ function runPreset(name: string) {
   if (name === "blast" && highlight) {
     const t = byId.get(BLAST_TARGET)!;
     highlightEdges = new Set(edges.filter((e) => (e.a === t || e.b === t) && highlight!.has(e.a.id) && highlight!.has(e.b.id)));
+    pulse = new Set([BLAST_TARGET]);
+    focusOn(highlight);
   }
 }
 
@@ -518,6 +597,142 @@ ORDER BY slot`;
   believedAt = new Set(r.rows.map((x) => String(x.lesson)));
   $("asof-count").textContent = `${believedAt.size} beliefs`;
 }
+
+// ------------------------------------------------------------------ story mode
+
+interface Step { title: string; text: string; ms: number; run: (token: number) => void }
+
+const TRAP_QUERY = `MATCH (t:File {path: $target})-[r:CO_CHANGED_WITH]-(o:File)
+WHERE NOT (t)-[:IMPORTS]-(o)
+  AND NOT EXISTS { (t)-[:CONTAINS]->(:Symbol)-[:CALLS]-(:Symbol)<-[:CONTAINS]-(o) }
+OPTIONAL MATCH (l:Lesson)-[:APPLIES_TO]->(o) WHERE l.closedAt IS NULL
+RETURN o.path AS hidden_trap, l.summary AS agent_warning,
+       l.id AS id
+ORDER BY r.confidence DESC, r.count DESC`;
+
+const RECALL_QUERY = `MATCH (l:Lesson)
+SEARCH l IN (VECTOR INDEX lesson_embedding FOR vector($q, 256, FLOAT32)
+             WHERE l.closedAt IS NULL LIMIT 5)
+SCORE AS score
+MATCH (l)-[:APPLIES_TO]->(f:File)
+RETURN round(score * 1000) / 1000 AS score, l.slot AS slot,
+       l.summary AS lesson, f.path AS file, l.id AS id
+ORDER BY score DESC`;
+const RECALL_TEXT = "is it safe to delete WAL files to save space?";
+
+function recall(text: string) {
+  setPreset(null);
+  return runInEditor(RECALL_QUERY, "🔎 Semantic recall (active lessons only)", `<code>$q</code> = 256-dim embedding of “${esc(text)}”, computed in your browser by the same pure embedder as the Rust CLI. Superseded lessons are filtered <b>inside</b> the vector index scan (<code>WITH [l.closedAt]</code>).`, ["applies"], { q: embed(text) });
+}
+
+let storyToken = 0;
+let storyIdx = -1;
+let storyPaused = false;
+let storyTimer: number | undefined;
+const storyEl = $("story");
+
+const STEPS: Step[] = [
+  {
+    title: "relatedb/relate, as one living graph",
+    text: "RepoCortex parsed every file, symbol, call and commit of <b>relatedb/relate</b> into a single 22 MB Relate file: <b>44k nodes, 132k edges</b>. What you see is its riskiest slice, running <b>inside your browser</b> on Relate WebAssembly. Every panel is a real Cypher query.",
+    ms: 8000,
+    run: () => { setPreset(null); believedAt = null; highlight = null; highlightEdges = null; pulse = new Set(); focusOn(null, 40); },
+  },
+  {
+    title: "Where will the next change hurt?",
+    text: "Risk = git churn × import fan-in × call fan-in × co-change × open agent warnings, computed live in WASM. Bigger circles are more dangerous files.",
+    ms: 7500,
+    run: () => runPreset("hotspots"),
+  },
+  {
+    title: "An agent is about to edit scope/mod.rs",
+    text: "Before touching the #1 hotspot it asks for the <b>blast radius</b>: one query unions IMPORTS (2 hops), CALLS into its symbols and git co-change. That's everything that could break.",
+    ms: 8000,
+    run: () => runPreset("blast"),
+  },
+  {
+    title: "…but the import graph lies",
+    text: "<b>relate-planner/src/names.rs</b> lives in another crate and neither imports nor calls scope/mod.rs, yet the last two scope fixes had to change <b>both</b>. Static analysis can't see this trap. An agent already got burned here, and its warning surfaces <b>before</b> the edit.",
+    ms: 9500,
+    run: () => {
+      setPreset(null);
+      const r = runInEditor(TRAP_QUERY, "🪤 Hidden traps around scope/mod.rs", "Co-change edges with <b>no IMPORTS and no CALLS</b> behind them, joined to active agent lessons on the far side.", ["cochange", "applies"], { target: BLAST_TARGET });
+      if (!r.error) {
+        highlight?.add(BLAST_TARGET);
+        const t = byId.get(BLAST_TARGET)!;
+        highlightEdges = new Set(edges.filter((e) => highlight!.has(e.a.id) && highlight!.has(e.b.id) && (e.a === t || e.b === t || e.kind === "applies")));
+        pulse = new Set(r.rows.filter((x) => x.id).map((x) => String(x.hidden_trap)));
+        focusOn(highlight!);
+      }
+    },
+  },
+  {
+    title: "Memory that knows when it was wrong",
+    text: "Each lesson has <b>valid time</b> and <b>transaction time</b>. Replaying November: watch corrections <b>close</b> old beliefs and link <code>SUPERSEDES</code>, atomically, in one transaction.",
+    ms: 10000,
+    run: (tok) => {
+      asOfInput.value = "0";
+      timeTravel();
+      focusOn(seed.lessons.map((l) => l.id).concat(seed.lessons.map((l) => l.file)));
+      let d = 0;
+      const stepDay = () => {
+        if (tok !== storyToken) return;
+        d += 1;
+        asOfInput.value = String(d);
+        timeTravel();
+        if (d < Number(asOfInput.max)) window.setTimeout(stepDay, 210);
+      };
+      window.setTimeout(stepDay, 600);
+    },
+  },
+  {
+    title: "Ask in plain English",
+    text: "Your question is embedded <b>in the browser</b> (a bit-exact TS port of the Rust embedder) and sent to <code>SEARCH … VECTOR INDEX</code>. The old advice to <i>delete WAL segments</i> was superseded, so it is filtered <b>inside the index scan</b> and can never come back.",
+    ms: 9500,
+    run: () => {
+      $<HTMLInputElement>("recall").value = RECALL_TEXT;
+      const r = recall(RECALL_TEXT);
+      const hit = r.rows.find((x) => x.slot === "checkpoint.compaction") ?? r.rows[0];
+      if (!r.error && hit) pulse = new Set([String(hit.id)]);
+    },
+  },
+  {
+    title: "Your turn",
+    text: "Full audit trail of what every agent believed, and who corrected it. The same graph is behind an <b>MCP server</b> any coding agent can call, and concurrent agents never lose a write. Edit the Cypher on the left, click any file, or drag the time slider.",
+    ms: 0,
+    run: () => runPreset("lessons"),
+  },
+];
+
+function renderStory() {
+  if (storyIdx < 0) { storyEl.hidden = true; return; }
+  const s = STEPS[storyIdx];
+  storyEl.hidden = false;
+  storyEl.innerHTML = `<div class="story-head"><span class="story-n">${storyIdx + 1} / ${STEPS.length}</span>
+    <span class="story-ctl"><button data-s="prev" title="Back">◀</button><button data-s="pause" title="Pause/play">${storyPaused ? "▶" : "❚❚"}</button><button data-s="next" title="Next">▶▶</button><button data-s="close" title="Close">✕</button></span></div>
+    <h3>${s.title}</h3><p>${s.text}</p>
+    <div class="story-bar"><i style="animation-duration:${s.ms}ms;${storyPaused || !s.ms ? "animation-play-state:paused;" : ""}${s.ms ? "" : "width:100%;animation:none"}"></i></div>`;
+  storyEl.querySelectorAll<HTMLButtonElement>("[data-s]").forEach((b) => b.addEventListener("click", () => {
+    const a = b.dataset.s;
+    if (a === "prev") goStep(Math.max(0, storyIdx - 1));
+    else if (a === "next") goStep(Math.min(STEPS.length - 1, storyIdx + 1));
+    else if (a === "pause") { storyPaused = !storyPaused; goStep(storyIdx, !storyPaused); }
+    else stopStory();
+  }));
+}
+
+function goStep(i: number, rerun = true) {
+  window.clearTimeout(storyTimer);
+  storyToken++;
+  storyIdx = i;
+  const s = STEPS[i];
+  renderStory();
+  if (rerun) s.run(storyToken);
+  if (!storyPaused && s.ms && i < STEPS.length - 1) storyTimer = window.setTimeout(() => goStep(i + 1), s.ms);
+}
+
+function playStory() { storyPaused = false; goStep(0); }
+function stopStory() { window.clearTimeout(storyTimer); storyToken++; storyIdx = -1; renderStory(); }
 
 // ------------------------------------------------------------------ boot
 
@@ -554,18 +769,19 @@ async function main() {
     });
     $("recall-form").addEventListener("submit", (e) => {
       e.preventDefault();
-      const text = $<HTMLInputElement>("recall").value;
-      setPreset(null);
-      runInEditor(`MATCH (l:Lesson)
-SEARCH l IN (VECTOR INDEX lesson_embedding FOR vector($q, 256, FLOAT32)
-             WHERE l.closedAt IS NULL LIMIT 5)
-SCORE AS score
-MATCH (l)-[:APPLIES_TO]->(f:File)
-RETURN round(score * 1000) / 1000 AS score, l.slot AS slot,
-       l.summary AS lesson, f.path AS file, l.id AS id
-ORDER BY score DESC`, "🔎 Semantic recall (active lessons only)", `<code>$q</code> = 256-dim embedding of “${esc(text)}”, computed in your browser by the same pure embedder as the Rust CLI. Superseded lessons are filtered <b>inside</b> the vector index scan (<code>WITH [l.closedAt]</code>).`, ["applies"], { q: embed(text) });
+      recall($<HTMLInputElement>("recall").value);
+    });
+    $("play").addEventListener("click", playStory);
+    document.addEventListener("keydown", (e) => {
+      if (storyIdx < 0 || (e.target as HTMLElement).closest("textarea, input")) return;
+      if (e.key === "ArrowRight") goStep(Math.min(STEPS.length - 1, storyIdx + 1));
+      else if (e.key === "ArrowLeft") goStep(Math.max(0, storyIdx - 1));
+      else if (e.key === "Escape") stopStory();
     });
     runPreset("lessons");
+    window.setTimeout(() => { if (!highlight) focusOn(null, 40); }, 1500);
+    if (new URLSearchParams(location.search).has("story")) window.setTimeout(playStory, 1200);
+    else $("play").classList.add("glow");
   } catch (e) {
     bootEl.textContent = "boot failed";
     bootEl.className = "boot err";

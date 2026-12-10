@@ -63,9 +63,9 @@ const SEEDS: &[Seed] = &[
     Seed { n: 11, at: "2026-11-15T12:25:00Z", agent: "agent-executor", file: "relate/relate-executor/src/procedure_registry/signatures.rs", symbol: None,
         slot: "procedures.signature-sync", error_type: "hidden-coupling", severity: "medium",
         summary: "Procedure signatures here and the executable rows in exec/procedure_rows/mod.rs (executable_signature) change together: 5 shared commits, confidence 0.62, no import edge. Update both or the procedure fails at call time." },
-    Seed { n: 12, at: "2026-11-17T09:50:00Z", agent: "agent-executor", file: "relate/relate-executor/src/exec/scope/row.rs", symbol: Some("visible_keys"),
-        slot: "scope.call-body-seeding", error_type: "regression", severity: "medium",
-        summary: "CALL subquery scoping: exec/call/mod.rs and exec/scope/row.rs co-change without an import edge. Changes to visible_keys must be checked against CALL body seeding (nested_seed_row)." },
+    Seed { n: 12, at: "2026-11-17T09:50:00Z", agent: "agent-executor", file: "relate/relate-planner/src/names.rs", symbol: Some("call_subquery_export_columns"),
+        slot: "scope.star-exports", error_type: "regression", severity: "high",
+        summary: "CALL / RETURN * scope exports are decided twice: relate-planner names.rs (call_subquery_export_columns) and the executor's exec/scope/mod.rs. No import or call links them, but REL8-2508 and REL8-3139 had to change both. Edit one, update the other, or a naked CALL body leaks outer bindings." },
     // ---- later episodes: corrections that supersede earlier beliefs
     Seed { n: 13, at: "2026-11-18T08:40:00Z", agent: "agent-reviewer", file: "relate/relate-storage/src/vfs/bundle.rs", symbol: None,
         slot: "bundle.concurrency", error_type: "concurrency", severity: "high",

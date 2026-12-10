@@ -78,6 +78,18 @@ pub fn blast_radius(conn: &mut Connection, target: &str, depth: u32) -> Result<J
         p(),
     )?;
 
+    // Files the target itself depends on (outgoing IMPORTS / CALLS). A co-change
+    // partner linked either way is explained by code; only the rest are traps.
+    let deps: std::collections::HashSet<String> = db::rows(
+        conn,
+        "MATCH (t:File {path: $path})-[:IMPORTS]->(d:File) RETURN d.path AS file \
+         UNION MATCH (t:File {path: $path})-[:CONTAINS]->(:Symbol)-[:CALLS]->(:Symbol)<-[:CONTAINS]-(d:File) WHERE d <> t RETURN d.path AS file",
+        p(),
+    )?
+    .into_iter()
+    .filter_map(|r| r["file"].as_str().map(String::from))
+    .collect();
+
     // merge into one ranked impact set
     let mut impact: BTreeMap<String, Json> = BTreeMap::new();
     fn entry<'a>(m: &'a mut BTreeMap<String, Json>, f: &str) -> &'a mut Json {
@@ -104,7 +116,7 @@ pub fn blast_radius(conn: &mut Connection, target: &str, depth: u32) -> Result<J
         let e = entry(&mut impact, f);
         e["via"].as_array_mut().unwrap().push(json!(format!("co-changed {}x (confidence {c})", r["count"])));
         e["score"] = json!(e["score"].as_f64().unwrap() + 2.0 * c);
-        e["hidden_coupling"] = json!(importers.iter().chain(callers.iter()).all(|x| x["file"] != r["file"]));
+        e["hidden_coupling"] = json!(!deps.contains(f) && importers.iter().chain(callers.iter()).all(|x| x["file"] != r["file"]));
     }
     let mut ranked: Vec<Json> = impact.into_values().collect();
     for r in ranked.iter_mut() {
@@ -123,7 +135,8 @@ pub fn blast_radius(conn: &mut Connection, target: &str, depth: u32) -> Result<J
          ORDER BY CASE l.severity WHEN 'critical' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2 ELSE 3 END, file",
         params(vec![("paths", db::list(impacted))]),
     )?;
-    let hidden = ranked.iter().filter(|r| r["hidden_coupling"] == json!(true)).count();
+    let traps: Vec<Json> = ranked.iter().filter(|r| r["hidden_coupling"] == json!(true)).cloned().collect();
+    let hidden = traps.len();
     Ok(json!({
         "target": target,
         "depth": depth,
@@ -131,6 +144,7 @@ pub fn blast_radius(conn: &mut Connection, target: &str, depth: u32) -> Result<J
         "hidden_co_change_traps": hidden,
         "active_warnings": lessons.len(),
         "impact": ranked.into_iter().take(40).collect::<Vec<_>>(),
+        "hidden_traps": traps,
         "warnings": lessons,
         "elapsed_ms": ms(t),
     }))
@@ -220,6 +234,7 @@ pub fn why_coupled(conn: &mut Connection, a: &str, b: &str) -> Result<Json> {
         conn,
         "MATCH (au:Author)-[:AUTHORED]->(c:Commit)-[:MODIFIED]->(:File {path: $a}) \
          MATCH (c)-[:MODIFIED]->(:File {path: $b}) \
+         WHERE COUNT { (c)-[:MODIFIED]->(:File) } <= 40 \
          RETURN c.sha AS sha, au.name AS author, toString(c.timestamp) AS timestamp, c.message AS message \
          ORDER BY timestamp DESC LIMIT 20",
         params(vec![("a", s(a)), ("b", s(b))]),
