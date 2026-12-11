@@ -4,6 +4,7 @@
 export class Ranker {
     free(): void;
     [Symbol.dispose](): void;
+    local(paths: string): string;
     constructor(input: string);
     replay(commit: number, hidden: number): string;
     review(paths: string): string;
@@ -14,6 +15,7 @@ export type InitInput = RequestInfo | URL | Response | BufferSource | WebAssembl
 export interface InitOutput {
     readonly memory: WebAssembly.Memory;
     readonly __wbg_ranker_free: (a: number, b: number) => void;
+    readonly ranker_local: (a: number, b: number, c: number, d: number) => void;
     readonly ranker_new: (a: number, b: number, c: number) => void;
     readonly ranker_replay: (a: number, b: number, c: number, d: number) => void;
     readonly ranker_review: (a: number, b: number, c: number, d: number) => void;

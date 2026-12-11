@@ -178,9 +178,18 @@ pub fn validate(root: &Path, rev: &str, limit: usize, max_commits: usize) -> Res
             continue;
         }
         let h = History::full(&c);
+        let local = review::adapt::Local::fit(&c);
         let mut trials = vec![];
         for &target in &known {
             let given: Vec<_> = known.iter().copied().filter(|&g| g != target).collect();
+            let input: Vec<_> = given.iter().map(|&i| c.paths[i].clone()).collect();
+            let prediction = local.predict(&c, &input);
+            let local_rank = prediction["top"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .position(|e| e["file"] == c.paths[target])
+                .map(|i| i + 1);
             let ranked = review::rank(&c, &h, &given);
             let baseline = |score: fn(&review::Candidate) -> f64| {
                 let mut list: Vec<_> = ranked.iter().filter(|e| score(e) > 0.).collect();
@@ -198,12 +207,12 @@ pub fn validate(root: &Path, rev: &str, limit: usize, max_commits: usize) -> Res
                 .iter()
                 .position(|e| e.file == target)
                 .map(|i| i + 1);
-            trials.push(json!({"file":c.paths[target],"model":model,"imports":imports,"git":git,"review":shown}));
+            trials.push(json!({"file":c.paths[target],"model":model,"imports":imports,"git":git,"review":shown,"local":local_rank}));
         }
         for path in new {
-            trials.push(json!({"file":path,"new":true,"model":null,"imports":null,"git":null,"review":null}));
+            trials.push(json!({"file":path,"new":true,"model":null,"imports":null,"git":null,"review":null,"local":null}));
         }
-        rows.push(json!({"sha":sha,"parent":parent,"nodes":stats.nodes,"edges":stats.edges,"trials":trials,"snapshot":Snapshot::new(&c)}));
+        rows.push(json!({"sha":sha,"parent":parent,"samples":local.samples,"nodes":stats.nodes,"edges":stats.edges,"trials":trials,"snapshot":Snapshot::new(&c)}));
     }
     Ok(
         json!({"tip":tip,"limit":limit,"history":max_commits,"inspected":inspected,"added_in_ineligible":new_without_clue,
@@ -393,6 +402,26 @@ pub fn markdown(r: &Json) -> String {
                 code(&a["name"]),
                 code(&a["file"]),
                 a["line"]
+            ));
+        }
+    }
+    if r["local"]["fitted"] == true {
+        lines.push(format!(
+            "\n### Repository fit · {} historical examples\n",
+            r["local"]["samples"]
+        ));
+        for (i, row) in items(&r["local"]["top"]).iter().enumerate() {
+            let drivers = items(&row["drivers"])
+                .iter()
+                .filter_map(Json::as_str)
+                .collect::<Vec<_>>()
+                .join(", ");
+            lines.push(format!(
+                "{}. {} · original #{} · {}",
+                i + 1,
+                code(&row["file"]),
+                row["rank"],
+                drivers
             ));
         }
     }

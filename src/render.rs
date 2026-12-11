@@ -1090,6 +1090,13 @@ fn review_view(s: &Style, v: &Json) -> String {
     if let Some(u) = v["unknown_files"].as_array().filter(|a| !a.is_empty()) {
         o += &s.dim(&format!("    ({} file(s) not in the index: {})\n", u.len(), trunc(&st(&Json::Array(u.clone())), s.width().saturating_sub(40))));
     }
+    if v["local"]["fitted"] == true {
+        o += &rule_with(s, &s.cyan("Repository fit"), &format!("{} examples from {} commits", v["local"]["samples"], v["local"]["commits"]));
+        for (i, row) in v["local"]["top"].as_array().into_iter().flatten().enumerate() {
+            let drivers = row["drivers"].as_array().into_iter().flatten().filter_map(Json::as_str).collect::<Vec<_>>().join(", ");
+            o += &format!("  {}  {}  {}\n", i + 1, s.accent(&mid(&st(&row["file"]), s.width().saturating_sub(55))), s.dim(&format!("(original #{}) {}", row["rank"], drivers)));
+        }
+    }
     let all: Vec<&Json> = v["likely_missing"].as_array().into_iter().flatten().collect();
     let hidden: Vec<&Json> = match v["hidden_partners"].as_array() {
         Some(h) => h.iter().take(8).collect(),

@@ -1887,3 +1887,178 @@ summary {
 .modal-body summary {
   cursor: pointer;
 }
+.traceLink {
+  font-size: 12px;
+  display: flex;
+  padding: 0;
+  min-height: 29px;
+  margin: 4px 0;
+}
+.fit-toggle {
+  width: 100%;
+  display: flex;
+  margin-bottom: 12px;
+}
+.fit-toggle button {
+  flex: 1;
+}
+.fit-toggle button:disabled {
+  opacity: 0.45;
+}
+.local-row {
+  min-height: 66px;
+  gap: 9px;
+}
+.local-row em {
+  font: 11px var(--mono);
+  color: var(--soft);
+}
+#trace {
+  border: 1px solid #374352;
+  background: #111a24ee;
+  box-shadow: 0 6px 18px #0002;
+  border-radius: 14px;
+  margin: 10px clamp(15px, 2.5vw, 44px) 0;
+  padding: 8px 16px;
+  font-size: 12px;
+}
+.trace-head,
+.trace-head b,
+.scrub,
+#commitInfo {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.trace-head,
+.scrub {
+  justify-content: space-between;
+}
+.trace-head b {
+  font: 12px var(--mono);
+  color: var(--orange);
+  overflow-wrap: anywhere;
+}
+#trace button {
+  min-height: 29px;
+  font-size: 12px;
+  padding: 0 3px;
+}
+#playTrace {
+  width: 30px;
+  background: #1b3540;
+  color: var(--mint);
+}
+.track {
+  flex: 1;
+  position: relative;
+  height: 36px;
+}
+#ticks {
+  position: absolute;
+  inset: 17px 8px;
+  height: 2px;
+  background: #344457;
+}
+#ticks i {
+  position: absolute;
+  width: 5px;
+  top: -6px;
+  height: 14px;
+  transform: translateX(-50%);
+  border-radius: 2px;
+  background: #596679;
+}
+#ticks .past {
+  background: #e59561;
+}
+#traceRange {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  margin: 0;
+  appearance: none;
+  background: none;
+  cursor: ew-resize;
+}
+#traceRange::-webkit-slider-thumb {
+  appearance: none;
+  width: 16px;
+  height: 16px;
+  border: 2px solid #fff8d4;
+  border-radius: 100%;
+  background: var(--orange);
+  box-shadow: 0 0 16px #f29951;
+}
+#counter {
+  font: 12px var(--mono);
+  min-width: 54px;
+  text-align: right;
+}
+#commitInfo time {
+  color: var(--soft);
+  white-space: nowrap;
+}
+#commitInfo span {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  flex: 1;
+}
+#commitInfo button {
+  white-space: nowrap;
+}
+#map .tracing .links {
+  opacity: 0.18;
+}
+.tracing :is([data-node], [data-pick]):not(.touched) {
+  opacity: 0.16;
+}
+.tracing .touched :is(.star, .satellite) {
+  fill: #fff;
+  stroke: var(--mint);
+  stroke-width: 3;
+  filter: drop-shadow(0 0 6px #57e4ff);
+}
+.tracing .touched .coupled {
+  stroke: #ffc893;
+  stroke-width: 3;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .tracing [data-node],
+  .tracing [data-pick] {
+    transition: opacity 0.2s;
+  }
+  .tracing .touched .core {
+    animation: lit 0.65s ease-out;
+  }
+  @keyframes lit {
+    from {
+      stroke-width: 14;
+      stroke: #ffbc69;
+    }
+  }
+}
+@media (max-width: 620px) {
+  .visual:has(#trace:not([hidden])) {
+    height: 670px;
+  }
+  #trace {
+    padding: 6px 10px;
+  }
+  #commitInfo {
+    gap: 7px;
+  }
+  #commitInfo span {
+    display: none;
+  }
+  #commitInfo button {
+    margin-left: auto;
+  }
+  .trace-head b {
+    font-size: 11px;
+  }
+  #commitInfo time {
+    font-size: 10px;
+  }
+}

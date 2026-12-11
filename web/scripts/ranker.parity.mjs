@@ -24,6 +24,10 @@ for (const files of [
     ),
   );
   const wasm = JSON.parse(ranker.review(JSON.stringify(files)));
+  assert.deepEqual(
+    JSON.parse(ranker.local(JSON.stringify(files))),
+    native.local,
+  );
   for (const key of [
     "files",
     "likely_missing",

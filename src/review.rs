@@ -34,6 +34,8 @@ use crate::coupling::{MAX_FILES_PER_COMMIT, MIN_CONFIDENCE, MIN_COUNT};
 
 #[path = "review/boost.rs"]
 pub mod boost;
+#[path = "review/adapt.rs"]
+pub mod adapt;
 #[path = "review/plan.rs"]
 mod planning;
 pub use planning::{Snapshot, replay_trial};
@@ -690,7 +692,13 @@ pub fn review(conn: &mut Connection, files: &[String]) -> Result<Json> {
     let t = Instant::now();
     let corpus = Corpus::load(conn)?;
     let mut result = plan(&corpus, files);
-    let watch: Vec<String> = serde_json::from_value(result["watch"].take())?;
+    let mut watch: Vec<String> = serde_json::from_value(result["watch"].take())?;
+    result["local"] = adapt::Local::fit(&corpus).predict(&corpus, files);
+    for row in result["local"]["top"].as_array().into_iter().flatten() {
+        if let Some(path) = row["file"].as_str() {
+            if !watch.iter().any(|p|p==path) {watch.push(path.to_owned());}
+        }
+    }
     result.as_object_mut().unwrap().remove("watch");
     let known: Vec<String> = serde_json::from_value(result["files"].clone())?;
     let warnings = db::rows(

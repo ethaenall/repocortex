@@ -14,6 +14,7 @@ import {
 } from "./engine";
 import { incident, samplePR } from "./incident";
 import { validate, openCase } from "./validation";
+import { trace } from "./trace";
 import { ImpactMap } from "./map";
 import {
   $,
@@ -46,6 +47,12 @@ let entryIndex = 0,
   guess = -1;
 let caseController: AbortController | undefined;
 let fieldRepo = "";
+let fitMode = true;
+let closeTrace: (() => void) | undefined;
+function stopTrace() {
+  closeTrace?.();
+  closeTrace = undefined;
+}
 let guide = -1;
 let alertTimer = 0;
 const paths = () => engine.seed.snapshot.paths;
@@ -112,6 +119,7 @@ function route() {
   const q = hash();
   caseController?.abort();
   if (q.has("incident")) {
+    stopTrace();
     map?.destroy();
     map = undefined;
     caseController = new AbortController();
@@ -129,6 +137,7 @@ function route() {
     return;
   }
   if (q.has("validation")) {
+    stopTrace();
     map?.destroy();
     map = undefined;
     for (const link of document.querySelectorAll("nav a"))
@@ -136,7 +145,7 @@ function route() {
     document.title = "RepoCortex · Cross-project validation";
     $("engine").innerHTML =
       "<i></i> Rust ranker <span>/</span> Historical graphs";
-    $("counts").textContent = "4 projects · 120 parent graphs · 505 trials";
+    $("counts").textContent = "8 projects · 240 parent graphs · 982 trials";
     void validate(main);
     return;
   }
@@ -173,6 +182,7 @@ function updateFiles(next: string[]) {
   review();
 }
 function review() {
+  stopTrace();
   map?.destroy();
   const start = performance.now();
   report = engine.review(files);
@@ -194,6 +204,7 @@ function review() {
       <svg role="img" aria-label="Impact graph. Blue files are linked by imports or calls. Orange files changed together without a code link. Select a file in the review list for details."></svg>
       <div class="maptools"><button data-act="minus" aria-label="Zoom out">${icon("Minus")}</button><span class="zoom">100%</span><button data-act="plus" aria-label="Zoom in">${icon("Plus")}</button><button data-act="fit" aria-label="Fit map">${icon("Scan")}</button></div>
     </div>
+    <div id="trace" hidden></div>
     <div class="legend"><span><i></i>Changed</span><span><i></i>Code link</span><span><i></i>Hidden link</span><button data-act="neighbors">View files ${icon("ChevronRight", 14)}</button></div>
     <div id="coach"></div>
   </section>
@@ -212,6 +223,7 @@ function links() {
   return report.hidden_partners;
 }
 function inspector() {
+  stopTrace();
   const n = links().length;
   const verdict = codeOnly
     ? "Viewing code only"
@@ -252,15 +264,34 @@ function inspector() {
           .join("")}</div>` + detail(pick);
     }
   } else if (panel === "ranked") {
-    const rows = [...report.likely_missing].sort((a, b) => a.rank - b.rank);
-    content =
-      `<p class="quiet">${num(report.candidates_scored)} candidates scored by 200 trees. Showing the top ${rows.length} with Git history.</p>` +
-      rows
-        .map(
-          (c, i) =>
-            `<button class="rankrow" data-rank="${i}"><b>#${c.rank}</b><span>${fileName(c.file)}<small>${esc(c.why.join(" · ") || "Path and activity signals")}</small></span>${icon("ChevronRight")}</button>`,
-        )
-        .join("");
+    const fit = report.local;
+    const active = fitMode && fit.fitted;
+    content = `<div class="fit-toggle toggle"><button data-act="localRank" aria-pressed="${active}" ${fit.fitted ? "" : "disabled"}>Local fit</button><button data-act="oldRank" aria-pressed="${!active}">Original</button></div>`;
+    if (active) {
+      content +=
+        `<p class="quiet">Learned from ${plural(fit.samples, "example")} across ${plural(fit.commits, "earlier commit")}. Compare the original rank and strongest local signals.</p>` +
+        fit.top
+          .map(
+            (t, i) =>
+              `<button class="rankrow local-row" data-local-rank="${i}"><b>#${i + 1}</b><span>${fileName(t.file)}<small>${esc(t.drivers.join(" · ") || "Original model signals")}</small></span><em>was #${t.rank}</em>${icon("ChevronRight", 14)}</button>`,
+          )
+          .join("");
+      if (!fit.top.length)
+        content += '<p class="quiet">No ranked candidates for this change.</p>';
+    } else {
+      if (!fit.fitted)
+        content +=
+          '<p class="quiet">Fewer than 12 usable examples. Using the original model.</p>';
+      const rows = [...report.likely_missing].sort((a, b) => a.rank - b.rank);
+      content +=
+        `<p class="quiet">${num(report.candidates_scored)} candidates scored by 200 trees. Showing the top ${rows.length} with Git history.</p>` +
+        rows
+          .map(
+            (c, i) =>
+              `<button class="rankrow" data-rank="${i}"><b>#${c.rank}</b><span>${fileName(c.file)}<small>${esc(c.why.join(" · ") || "Path and activity signals")}</small></span>${icon("ChevronRight")}</button>`,
+          )
+          .join("");
+    }
   } else if (panel === "tests") {
     const plan = report.test_plan;
     content =
@@ -308,9 +339,10 @@ function detail(c: Candidate) {
     <div class="facts"><div><b>${c.commits}</b>Joint commits</div><div><b>${c.import_links + c.call_links}</b>Code links</div><div><b>${rank(c.rank)}</b>Model rank</div></div>
     <p>${pair && files.length > 1 ? `Most joint commits with <strong>${esc(short(pair.file))}</strong>. ` : ""}Without Git history, this file ${c.without_history_rank ? "ranks " + rank(c.without_history_rank) : "drops out of the ranking"}.</p>
     ${warning ? `<button class="warn" data-tab="memory">${icon("BookOpen", 15)}${warning.source === "reviewer" ? "Your lesson" : warning.source === "seed" ? "Demo lesson" : warning.source === "git-mined" ? "Git lesson" : "Agent lesson"} · ${esc(warning.severity)} priority ${icon("ChevronRight", 15)}</button>` : ""}
+    ${pair?.count ? `<button class="traceLink plain" data-act="trace">${icon("History", 15)}Trace ${plural(pair.count, "joint commit")} on map ${icon("ArrowRight", 14)}</button>` : ""}
     <div class="actions"><button data-evidence="${paths().indexOf(c.file)}">${icon("GitCommitHorizontal", 17)}Evidence</button><button data-add="${paths().indexOf(c.file)}">${icon("Plus")}Add to change</button></div></section>`;
 }
-function evidence(c: Candidate) {
+function evidence(c: Candidate, fitRank?: number) {
   const picked = paths().indexOf(c.file);
   const groups = c.evidence
     .map((pair) => {
@@ -321,7 +353,7 @@ function evidence(c: Candidate) {
   open(
     "Review evidence",
     `${fmt(c.file)}<div class="actions"><button class="solid" data-add="${picked}">${icon("Plus")}Add to change</button><button data-act="query">${icon("CodeXml")}View Cypher</button></div>
-    <p>Model rank <strong>${rank(c.rank)}</strong> with Git · <strong>${rank(c.without_history_rank)}</strong> without Git. This reruns the same ranker with an empty history.</p>
+    ${fitRank ? `<p>Model rank <strong>#${c.rank}</strong> before fitting · <strong>#${fitRank}</strong> after learning from ${report.local.samples} earlier examples. The largest positive local terms are shown in Ranked.</p>` : `<p>Model rank <strong>${rank(c.rank)}</strong> with Git · <strong>${rank(c.without_history_rank)}</strong> without Git. This reruns the same ranker with an empty history.</p>`}
     ${groups || "<p>No direct links. The model also considers paths, recency and two-hop relationships.</p>"}`,
   );
 }
@@ -472,6 +504,23 @@ function markdown() {
     "Changed files",
     ...files.map((p) => "- " + p),
     "",
+    ...(report.local.fitted
+      ? [
+          "Repository fit · " + report.local.samples + " training examples",
+          ...report.local.top.map(
+            (t, i) =>
+              i +
+              1 +
+              ". " +
+              t.file +
+              " · original #" +
+              t.rank +
+              " · " +
+              t.drivers.join(", "),
+          ),
+          "",
+        ]
+      : []),
     "Check these partners before committing. Verify each suggestion against the diff.",
     ...rows.map(
       (c) =>
@@ -563,6 +612,7 @@ function matches(t: Entry) {
   );
 }
 function replay() {
+  stopTrace();
   map?.destroy();
   map = undefined;
   const trials = engine.seed.trials;
@@ -619,7 +669,7 @@ function replay() {
       <p>How often the hidden file appears in the first five suggestions.</p>
       ${numbers.map((v, i) => `<div class="bar"><div>${i ? "Imports only" : "RepoCortex"}<b>${v.toFixed(1)}%</b></div><span><i style="width:${v}%"></i></span></div>`).join("")}
       <p>${plural(trials.length, "trial")} across the newest ${new Set(trials.map((t) => t[0])).size} eligible commits. ${local ? "Using the frozen Relate model." : "Fitted on 240 older commits. This replay uses today’s code graph."}</p>
-      <a class="plain" href="#validation">Check four other projects ${icon("ArrowRight", 14)}</a><div class="eyebrow">Filter trials</div>
+      <a class="plain" href="#validation">Check eight other projects ${icon("ArrowRight", 14)}</a><div class="eyebrow">Filter trials</div>
       <div class="filters">${[
         ["all", "All trials"],
         ["wins", "Hits without imports"],
@@ -787,6 +837,18 @@ function neighbors() {
 }
 function action(a: string, b: HTMLElement) {
   switch (a) {
+    case "trace":
+      stopTrace();
+      if (map) closeTrace = trace(engine, map, links()[selected], commit, open);
+      break;
+    case "localRank":
+    case "oldRank":
+      fitMode = a === "localRank";
+      inspector();
+      document
+        .querySelector<HTMLElement>(".fit-toggle [aria-pressed=true]")
+        ?.focus({ preventScroll: true });
+      break;
     case "learn":
       learn(b.dataset.path);
       break;
@@ -1021,6 +1083,8 @@ function wire() {
       updateFiles(files.filter((_, i) => i !== Number(d.remove)));
     else if (d.evidence)
       evidence(links().find((c) => c.file === paths()[Number(d.evidence)])!);
+    else if (d.localRank != null)
+      evidence(report.local.top[+d.localRank], +d.localRank + 1);
     else if (d.rank)
       evidence(
         [...report.likely_missing].sort((a, b) => a.rank - b.rank)[+d.rank],

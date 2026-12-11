@@ -130,6 +130,23 @@ export class ImpactMap {
     this.el.querySelector(".zoom")!.textContent =
       Math.round(this.zoom * 100) + "%";
   }
+  private touched: Set<string> | null = null;
+  highlight(files: string[] | null) {
+    this.touched = files ? new Set(files) : null;
+    this.paintRevision();
+  }
+  private paintRevision() {
+    this.graph.classList.toggle("tracing", !!this.touched);
+    for (const node of this.graph.querySelectorAll<SVGElement>(
+      "[data-node],[data-pick]",
+    )) {
+      const path =
+        node.dataset.pick !== undefined
+          ? this.hidden[+node.dataset.pick].file
+          : this.paths[Number(node.dataset.node)];
+      node.classList.toggle("touched", this.touched?.has(path) ?? false);
+    }
+  }
   draw() {
     const w = this.graph.clientWidth,
       h = this.graph.clientHeight;
@@ -253,5 +270,6 @@ export class ImpactMap {
       <g class="scene">${rings}<g class="links">${lines}</g><g class="neighbours">${dots}</g>${traps}
       <g class="origin" data-act="search">${circle(c, compact ? 50 : 90, "glow")}${circle(c, compact ? 20 : 32, "outline")}${circle(c, compact ? 14 : 22, "rim")}${circle(c, compact ? 8 : 13, "center")}${circle(c, compact ? 4 : 7, "nucleus")}</g>${tags}</g>`;
     this.transform();
+    if (this.touched) this.paintRevision();
   }
 }

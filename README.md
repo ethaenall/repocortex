@@ -2,7 +2,7 @@
 
 **What did your coding agent forget to change?** RepoCortex finds missing files in a diff, shows the commits behind each warning and suggests tests. A single embedded [Relate](https://github.com/relatedb/relate) database connects source code, Git history and lessons from previous changes.
 
-[Watch the 114-second demo](docs/RepoCortex-demo.mp4) · [Check 505 cross-project trials](docs/VALIDATION.md) · [Inspect the actual store](data/relate-repo.rl) · [Connect an agent](#mcp-plug-it-into-claude-code-or-any-mcp-host)
+[Watch the narrated demo](docs/RepoCortex-demo.mp4) · [Check 982 cross-project trials](docs/VALIDATION.md) · [Inspect the actual store](data/relate-repo.rl) · [Connect an agent](#mcp-plug-it-into-claude-code-or-any-mcp-host)
 
 ![The producer of Relate query plans at the center of its code graph. Five orange links point to files missed by imports and calls.](docs/img/impact-map.png)
 
@@ -19,9 +19,9 @@ npm run dev
 Open the printed address. No database installation, API key or hosted model is needed. The exported data and Rust WebAssembly module are checked in.
 
 1. Pick **Code only** and then **With Git**. An agent is changing `plan_node/mod.rs`. The importer list misses a decoder in a different crate.
-2. Open **Evidence** on `plan_wire.rs`. A live Cypher query finds **13 commits** that touched both. Use **Add to change** to rerank the remaining files, then reset. **Tests** names what to check, and **Copy for agent** includes the supporting commit IDs.
+2. Click **Trace 13 joint commits on map** and scrub through the changes. Open **Evidence** on `plan_wire.rs`. A live Cypher query finds **13 commits** that touched both. Use **Add to change** to rerank the remaining files, then reset. **Tests** names what to check, and **Copy for agent** includes the supporting commit IDs.
 3. Choose **Rewind 27 hours** on the default map. The graph rolls back to the parent of a real pull request. Pick which of six files changed in the next linked fix, then **Reveal the follow-up**.
-4. **Validation** lets you rerun 505 predictions on four other projects. Select a project, inspect misses and open the graph behind any prediction.
+4. **Validation** lets you rerun both rankers. Filter to the 39 paths gained or 25 lost on held-out projects. Open any trial in **Ranked** and switch between **Local fit** and **Original**.
 5. Back in **Change review**, record a lesson in **Memory**. Correct it and check the history. **Graph explorer** lets you run Cypher and search lessons by meaning.
 
 ## The file the model ranked 58th
@@ -30,15 +30,24 @@ The [original refactor](https://github.com/relatedb/relate/commit/e0b6ad7ff8a541
 
 ![The original diff reviewed against its parent graph, with the linked follow-up revealed](docs/img/rewind.png)
 
-We selected this case retrospectively. The model was fitted later. To test whether the idea transfers, we froze the model and rebuilt **120 historical graphs** from scratch on serde_json, Flask, Chi and Ky. The browser can rerun every prediction. The target commit and later changes stay out of each graph.
+We chose this example retrospectively. The original model was fitted later. The six alerts come directly from earlier Git history.
 
-| Five guesses per hidden path | Found out of 505 | Recall |
+## Can a repository teach an agent what to check?
+
+**Local fit** hides files in older commits and learns which clues recover them. It runs on your machine. Compare the top five against the original ranking, then step through the commits that support each warning.
+
+![The timeline highlights files touched together in each shared commit](docs/img/commit-trace.png)
+
+We developed the algorithm on serde_json, Flask, Chi and Ky. Then we froze it and rebuilt **120 historical graphs** for four fresh projects, Axum, HTTPX, Got and Cobra. Each graph stops at the parent commit. Hide one changed path and give the model the other indexed changes.
+
+| Five guesses per hidden path | Held out, 477 paths | Development, 505 paths |
 |---|---:|---:|
-| Imports alone | 107 | 21.2% |
-| Git alone | 227 | 45.0% |
-| RepoCortex model | **247** | **48.9%** |
+| Imports alone | 119 (24.9%) | 107 (21.2%) |
+| Git alone | 210 (44.0%) | 227 (45.0%) |
+| Original boosted trees | 233 (48.8%) | 247 (48.9%) |
+| **Local fit** | **247 (51.8%)** | **293 (58.0%)** |
 
-Git alone won on Ky and Chi. All 17 new paths count as misses. [Inspect the per-project breakdown, underlying data and reproduction commands](docs/VALIDATION.md).
+Local fit gained 14 hits on balance across the four held-out projects. It improved three and lost four hits on HTTPX. All 20 newly added paths in that set count as misses. The browser can rerun each prediction. [Inspect the data, limitations and reproduction commands](docs/VALIDATION.md).
 
 ## A separate blind replay on Relate
 
@@ -182,7 +191,7 @@ $ repocortex query backtest
 
 ## This memory is real
 
-`repocortex mine` read Relate's own history and found the miss that backs the warning above: commit `e0b6ad7f` changed `plan_node/mod.rs` but not `plan_keys.rs`, and 27 hours later `33809c47` (LABS-401) had to change `plan_keys.rs` after all. The store holds **106 lessons mined from real git history** (reverts, fix-ups that followed a change, missed partners, ticket arcs, churn), each with commit shas, dates, authors and the release note it rests on, plus 16 hand-written demo lessons marked `source: "seed"`. No LLM writes them; see [docs/MEMORY.md](docs/MEMORY.md).
+`repocortex mine` read Relate's own history and found a follow-up that supports the warning above: commit `e0b6ad7f` changed `plan_node/mod.rs` but not `plan_keys.rs`, and 27 hours later `33809c47` (LABS-401) also changed `plan_keys.rs`. The store holds **106 lessons mined from real git history** (reverts, fix-ups that followed a change, missed partners, ticket arcs, churn), each with commit shas, dates, authors and the release note it rests on, plus 16 hand-written demo lessons marked `source: "seed"`. No LLM writes them; see [docs/MEMORY.md](docs/MEMORY.md).
 
 When that agent later learns something better, it records a correction. Relate closes the old belief and links `SUPERSEDES` in the same transaction, and the filtered vector index makes sure the outdated advice never comes back in recall.
 

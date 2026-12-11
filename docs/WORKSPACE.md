@@ -3,9 +3,9 @@
 ## Follow one warning
 
 1. Open Change review with the bundled project. The selected file produces query plans. **Code only** hides the orange overlay on the map, leaving import and call links. The rest of the review, including the exported report, uses all signals.
-2. Turn on **With Git**. The strongest hidden partner is `relate/relate-model/src/plan_wire.rs`. The file never enters the no-history candidate set. Its rank with history is #9. The Hidden tab sorts by coupling strength, while Ranked sorts by model score.
-3. Open **Evidence**. The browser sends the two paths as parameters to Relate. It joins the files through commits, excludes sweeps over 40 indexed files and returns 13 revisions. The native report includes five recent SHAs for each relationship. The browser lists every supporting commit.
-4. **Memory** returns active lessons for the change, the first ten review suggestions and hidden partners. The wire-format warning is a simulated example. The separate missed-partner lesson connects [the earlier commit](https://github.com/relatedb/relate/commit/e0b6ad7ff8a541774173d89f60a7e9ad479254e6) to [a follow-up](https://github.com/relatedb/relate/commit/33809c47e0d73821c92d01245579e6222967c917) on the same ticket. The association is a clue for a reviewer, not proof of intent.
+2. Turn on **With Git**. The strongest hidden partner is `relate/relate-model/src/plan_wire.rs`. The file never enters the no-history candidate set. Its original rank with history is #9. Hidden sorts by coupling strength. Ranked shows the local top five alongside their original ranks. Choose Original to see the previous ordering.
+3. Open **Evidence**. The browser sends the two paths as parameters to Relate. It joins the files through commits, excludes sweeps over 40 indexed files and returns 13 revisions. The native report includes five recent SHAs for each relationship. The browser lists every supporting commit. **Trace 13 joint commits on map** opens a timeline. Arrow keys step through the revisions. Selecting a point runs a second Cypher query for indexed files touched by that commit and highlights the visible ones. The file count opens the full list.
+4. **Memory** returns active lessons for the change, the first ten review suggestions, local picks and hidden partners. The wire-format warning is a simulated example. The separate missed-partner lesson connects [the earlier commit](https://github.com/relatedb/relate/commit/e0b6ad7ff8a541774173d89f60a7e9ad479254e6) to [a follow-up](https://github.com/relatedb/relate/commit/33809c47e0d73821c92d01245579e6222967c917) on the same ticket. The association is a clue for a reviewer, not proof of intent.
 5. **Add to change** recalculates the review without changing any source files. **Copy for agent** and **Export review** include suggested checks, commit IDs, test links, unmatched files and active lessons.
 
 ## How the browser works
@@ -14,7 +14,7 @@
 |---|---|
 | Native Relate | The persisted [store](../data/relate-repo.rl) contains files, symbols, commits, authors, episodes and lessons. [Corpus::load](../src/review.rs) uses Cypher to project the full paths, directed imports, file-level calls and ordered commit membership. |
 | Review | [Engine](../web/src/engine.ts) rebuilds files, commits, MODIFIED and active or superseded lessons in an in-memory Relate database. Parameterized Cypher powers the evidence and memory views. |
-| Rust WebAssembly | [The binding](../rank-wasm/src/lib.rs) compiles the same features, frozen trees, pair evidence, test selection and replay as native. It reads a compact projection with sorted path IDs and undirected file-level calls. No ranking service runs behind the UI. |
+| Rust WebAssembly | [The binding](../rank-wasm/src/lib.rs) compiles the same features, frozen trees, local fit, pair evidence, test selection and replay as native. It reads a compact projection with sorted path IDs and undirected file-level calls. No ranking service runs behind the UI. |
 | Graph explorer | A separate Relate instance hydrates the smaller symbol graph, vector index and lesson timeline. Its query editor and quick review operate on that projection. It always displays the bundled repository. |
 | Replay | The export includes an ordered ledger of native model and import ranks. Selecting a trial rebuilds its earlier history and runs inference again. The answer is excluded from the input. A mismatch is surfaced on reveal. The outcomes matrix includes misses, so use a random trial for a blind exercise. |
 
@@ -41,7 +41,7 @@ npx playwright install chromium
 npm run test:browser
 ```
 
-`npm run test:ranker` checks the bundled fixture. Keep custom snapshots separate. The test asserts native review parity for single, multiple and unknown files, including evidence and test selection. It also runs all 532 replay cases through WebAssembly. Both crates pin the same math library because small platform-specific rounding differences at tree thresholds can change ranks.
+`npm run test:ranker` checks the bundled fixture. Keep custom snapshots separate. The test asserts native review parity for single, multiple and unknown files, including local ranking, evidence and test selection. The browser tests also recompute the 477 held-out and 505 development results for both models. It also runs all 532 replay cases through WebAssembly. Both crates pin the same math library because small platform-specific rounding differences at tree thresholds can change ranks.
 
 ## From one review to the next
 

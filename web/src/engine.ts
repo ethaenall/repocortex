@@ -20,7 +20,14 @@ export interface Candidate {
   evidence: Proof[];
   commits: number;
 }
+export interface Fit {
+  fitted: boolean;
+  samples: number;
+  commits: number;
+  top: (Candidate & { drivers: string[] })[];
+}
 export interface Review {
+  local: Fit;
   files: string[];
   hidden_partners: Candidate[];
   likely_missing: Candidate[];
@@ -266,6 +273,10 @@ export class Engine {
   }
   review(files: string[]): Review {
     const result: Review = JSON.parse(this.model.review(JSON.stringify(files)));
+    result.local = JSON.parse(this.model.local(JSON.stringify(files)));
+    result.watch = [
+      ...new Set([...result.watch, ...result.local.top.map((t) => t.file)]),
+    ];
     result.warnings = this.query(WARNING_QUERY, { files: result.watch });
     if (result.warnings.some((w) => ["critical", "high"].includes(w.severity)))
       result.verdict = "REVIEW";

@@ -1,16 +1,16 @@
 # RepoCortex walkthrough
 
-[Watch the 114-second video](docs/RepoCortex-demo.mp4) or run `cd web && npm ci && npm run dev`. This silent walkthrough uses real browser captures with edited camera movement, a cursor and captions.
+[Watch the narrated demo](docs/RepoCortex-demo.mp4) or run `cd web && npm ci && npm run dev`. The 116.7-second video uses actual browser captures with edited camera movement, cursor, captions and locally generated [stock narration](docs/SUBMISSION.md). Query and verification waits have been shortened. [Download the narration captions](docs/RepoCortex-demo.vtt).
 
 | Time | Action | What to look for |
 |---|---|---|
-| 0–10 s | Open the impact map and choose Code only | An agent edits the query-plan producer. There are 47 direct importers. |
-| 10–21 s | Restore Git and open Evidence | Five hidden partners appear. The decoder changed alongside the producer in 13 commits. |
-| 21–28 s | Inspect Cypher | Relate joins the two files through commits inside the browser. |
-| 28–42 s | Rewind 27 hours and reveal the follow-up | On the parent graph the model ranks a file 58th. The independent Git-only rule includes it among six alerts. |
-| 42–48 s | Inspect the actual fix | Four files changed. One matches a Git-only alert. This case was selected retrospectively. |
-| 48–63 s | Validate across four repositories | Rerun the top five in the browser. The model finds 247 hidden paths out of 505. Git alone finds 227 and imports find 107. |
-| 63–73 s | Select Ky and filter to new files | Git alone won on two projects. New files count as misses. |
-| 73–83 s | Try a blind Relate replay | This separate benchmark uses earlier Git signals with a current code graph. |
-| 83–99 s | Record a lesson | Add advice for future reviews. Correct it later without losing the original. |
-| 99–114 s | Check tests and copy the review | Open the repository menu to bring a local change or a pull request. |
+| 0–9 s | Choose Code only | An agent edits the query-plan producer. There are 47 direct importers. |
+| 9–18 s | Restore Git and trace the pair | Five hidden partners appear. Scrub through 13 commits and watch which files light up. |
+| 18–32 s | Open Evidence and inspect Cypher | Relate joins the producer and decoder through commits in the browser. |
+| 32–43 s | Rewind 27 hours and reveal the follow-up | The original model ranked a file 58th. A separate graph rule flagged it among six paths. |
+| 43–49 s | Inspect the follow-up | Four files changed. One matches a Git-only alert. We selected this case retrospectively. |
+| 49–64 s | Verify 477 held-out predictions | Five guesses per hidden path. Local fit finds 247 paths, Git finds 210 and imports find 119. |
+| 64–83 s | Filter to gains, losses and new files | Inspect 39 gains and 25 losses against the original model. The development set is separate. |
+| 83–93 s | Open Ranked | Compare local and original ranks. The local model learns from earlier commits. |
+| 93–103 s | Record a lesson | Remind future reviewers to check decoder tests. Corrections preserve history. |
+| 103–117 s | Check tests and copy the review | Take evidence back to the agent. The repository menu accepts a local snapshot of your own changes. |

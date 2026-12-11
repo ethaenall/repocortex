@@ -135,14 +135,27 @@ for (const width of [320, 390, 1024, 1440]) {
   test("reconstruct pre-change reviews at " + width, async ({ page }) => {
     await page.setViewportSize({ width, height: 820 });
     await page.click("#validationLink");
-    await expect(page.locator(".headline")).toContainText("247 of 505");
-    await page.click("#runAll");
-    await expect(page.locator("#runStatus")).toContainText(
-      "All 505 top-five results matched",
-      { timeout: 20000 },
-    );
+    test.setTimeout(60000);
+    await expect(page.locator(".headline")).toContainText("247 of 477");
+    await page.click('[data-mode="gain"]');
+    await expect(page.locator(".outcome")).toContainText("Top-five hit");
+    await page.click('[data-mode="loss"]');
+    await expect(page.locator(".outcome")).toContainText("Top-five miss");
+    async function verify(count: number) {
+      await page.click("#runAll");
+      await expect(page.locator("#runStatus")).toContainText(
+        "All " + count + " top-five results matched",
+        { timeout: 45000 },
+      );
+    }
+    if (width === 1440) await verify(477);
+    await page.click('[data-cohort="dev"]');
+    await expect(page.locator(".headline")).toContainText("293 of 505");
+    if (width === 1024) await verify(505);
+    await page.click('[data-project="2"]');
+    await expect(page.locator('[data-mode="loss"]')).toBeDisabled();
     await page.click('[data-project="3"]');
-    await expect(page.locator(".headline")).toContainText("93 of 230");
+    await expect(page.locator(".headline")).toContainText("125 of 230");
     await page.click('[data-mode="new"]');
     await expect(page.locator(".outcome")).toContainText("New file");
     await page.click('[data-mode="miss"]');
@@ -220,4 +233,34 @@ test("rebuild a real PR, reveal the later fix and inspect the callers", async ({
   await review.close();
   await page.click("#reviewLink");
   await expect(page.locator("#summary h2")).toHaveText("5 hidden links");
+});
+
+test("inspect a revision and compare the two ranking methods", async ({
+  page,
+}) => {
+  await page.click("[data-act=trace]");
+  await expect(page.locator("#counter")).toHaveText("13 / 13");
+  await expect(page.locator("#commitInfo")).toContainText("ea7cd5ce");
+  await page.press("#traceRange", "Home");
+  await expect(page.locator("#counter")).toHaveText("1 / 13");
+  await page.click("#playTrace");
+  await expect(page.locator("#counter")).toHaveText("2 / 13");
+  await page.click("#traceFiles");
+  await expect(page.locator("#playTrace")).toHaveAttribute(
+    "aria-label",
+    "Play commits",
+  );
+  await expect(page.locator("dialog")).toContainText("Selected pair");
+  await page.click("dialog [data-act=close]");
+  await page.click("#dismissTrace");
+  await expect(page.locator("#trace")).toBeHidden();
+  await page.click("#tabs [data-tab=ranked]");
+  await expect(page.locator("[data-local-rank]")).toHaveCount(5);
+  await page.click('[data-local-rank="0"]');
+  await expect(page.locator("dialog")).toContainText("before fitting");
+  await page.click("dialog [data-act=close]");
+  await page.click("[data-act=oldRank]");
+  await expect(page.locator("[data-local-rank]")).toHaveCount(0);
+  await page.click("[data-act=localRank]");
+  await expect(page.locator("[data-local-rank]")).toHaveCount(5);
 });

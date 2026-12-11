@@ -9,7 +9,16 @@ links`). Both models were fitted on older history and then frozen. The newest 60
 commits, the reported test window, were never used to choose features,
 parameters or weights.
 
-See [historical validation](VALIDATION.md) for a separate evaluation on four other projects using a fresh parent graph for every commit.
+## Local fit
+
+**Ranked** starts with a second model when enough history is available. [Local::fit](../src/review/adapt.rs) learns from the current repository. The browser caches that fit for the life of one graph. The CLI and MCP return it under `local`. The original review order, independent hidden alerts and Relate replay stay available.
+
+1. Use the latest 64 eligible changes, reduced to 16 for graphs above 800 indexed paths. Evenly sample up to four hidden paths per change. During fitting, Git features use only the prefix before each example. The static vocabulary and code links are those of the current graph. For historical validation that graph stops at the **parent** of the evaluated commit.
+2. Keep a sample only when the generator finds the hidden path and at least one alternative. Retain up to 99 competitors, prioritizing joint history, import links and activity. Each example has one correct answer.
+3. The 18 original features are rescaled where needed. Add shared commit count, churn, decayed recent joint work, similarity of change sizes, extension agreement and test status. Fit a conditional softmax with L2 regularization in 36 steps. With fewer than 12 examples keep the original order.
+4. Add the learned linear score to 0.4 times the tree score. Sort descending and break ties by original order. In `local.top`, array order gives the local rank and `rank` records the original position. Drivers are the three largest positive local terms above 0.05. They explain part of a score and do not establish causation. The no-history comparison belongs to the original model.
+
+See [historical validation](VALIDATION.md) for the development and held-out cohorts. We fixed the algorithm before running the second cohort. The numbers below describe the original Relate experiment.
 
 ## The Relate benchmark
 

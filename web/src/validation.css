@@ -377,3 +377,82 @@
     padding-inline: 9px;
   }
 }
+.cohorts,
+.deltas {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+.cohorts button,
+.deltas button {
+  border: 1px solid #303c49;
+  font-size: 12px;
+  color: var(--soft);
+  padding: 0 12px;
+  min-height: 32px;
+}
+.cohorts button[aria-pressed="true"],
+.deltas button[aria-pressed="true"] {
+  border-color: #46947e;
+  color: var(--mint);
+  background: #102927;
+}
+.deltas {
+  margin: -6px 0 11px;
+}
+.deltas button {
+  font-size: 11.5px;
+  padding-inline: 7px;
+  gap: 3px;
+  flex: 1;
+}
+.deltas button:first-child svg {
+  color: var(--mint);
+}
+.deltas button:last-child svg {
+  color: var(--orange);
+}
+.liveorder small {
+  white-space: nowrap;
+  color: var(--dim);
+  margin-left: auto;
+  font: 11px var(--mono);
+}
+.liveorder .full {
+  min-width: 0;
+}
+.liveorder svg {
+  margin-left: 0;
+}
+@media (min-width: 961px) {
+  .experiment {
+    padding-block: 22px;
+  }
+  .lab .commitline {
+    margin-bottom: 14px;
+    padding-bottom: 12px;
+  }
+  .study .results {
+    margin-block: 17px;
+    padding-block: 16px;
+  }
+  .measures > div {
+    line-height: 1.95;
+  }
+}
+@media (max-width: 440px) {
+  .cohorts button {
+    font-size: 11px;
+    padding-inline: 9px;
+  }
+  .liveorder > div {
+    gap: 6px;
+  }
+  .liveorder .full {
+    font-size: 11px;
+  }
+  .deltas button {
+    font-size: 11px;
+    min-height: 40px;
+  }
+}

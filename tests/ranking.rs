@@ -321,3 +321,37 @@ fn replay_matches_ledger_and_stops_before_the_commit() {
     }
     assert!(review::replay_trial(&c, 0, usize::MAX).is_none());
 }
+
+#[test]
+fn local_ranking_falls_back_on_small_histories_and_ignores_unknowns() {
+    let c = corpus();
+    let model = review::adapt::Local::fit(&c);
+    let out = model.predict(&c, &sv(&["src/wal.rs"]));
+    assert_eq!(out["fitted"], false);
+    let rows = out["top"].as_array().unwrap();
+    assert!(!rows.is_empty());
+    for (i, row) in rows.iter().enumerate() {
+        assert_eq!(row["rank"], i + 1);
+        assert_ne!(row["file"], "src/wal.rs");
+        assert_eq!(row["drivers"].as_array().unwrap().len(), 0);
+    }
+    assert_eq!(model.predict(&c, &sv(&["unknown.rs"]))["top"], serde_json::json!([]));
+}
+
+#[test]
+fn local_ranking_is_repeatable_and_limits_examples_per_commit() {
+    let files = sv(&["a.rs", "b.rs", "c.rs", "d.rs", "e.rs", "f.rs", "g.rs"]);
+    let history = (0..75).map(|i| {
+        (format!("sha{i}"), format!("{i:03}"), files[..5].to_vec())
+    }).collect();
+    // Leave a competing candidate beside every masked positive.
+    let imports = pairs(&[("a.rs", "f.rs"), ("b.rs", "f.rs")]);
+    let c = Corpus::new(&files, history, &imports, &[]);
+    let model = review::adapt::Local::fit(&c);
+    assert_eq!(model.samples, 4 * 64);
+    let first = model.predict(&c, &sv(&["a.rs", "b.rs"]));
+    assert_eq!(first["fitted"], true);
+    assert_eq!(first, review::adapt::Local::fit(&c).predict(&c, &sv(&["b.rs", "a.rs", "a.rs"])));
+    assert!(!first["top"].as_array().unwrap().is_empty());
+    assert!(first["top"].as_array().unwrap().iter().all(|r| r["file"] != "a.rs" && r["file"] != "b.rs"));
+}
