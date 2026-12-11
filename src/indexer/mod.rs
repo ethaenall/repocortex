@@ -3,6 +3,7 @@
 
 pub mod git;
 pub mod parse;
+mod rebuild;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -34,6 +35,8 @@ impl Default for IndexOptions {
 
 #[derive(Debug, Default, Serialize)]
 pub struct IndexSummary {
+    pub restored_lessons: usize,
+    pub mined_lessons: usize,
     pub files: usize,
     pub symbols: usize,
     pub imports: usize,
@@ -609,6 +612,19 @@ const GENERIC_NAMES: &[&str] = &[
 ];
 
 pub fn index_repo(repo: &Path, db_path: &str, opts: &IndexOptions) -> Result<IndexSummary> {
+    if opts.fresh && db_path.ends_with(".rl") {
+        return rebuild::rebuild(repo,db_path,opts,false);
+    }
+    build(repo,db_path,opts,None,false)
+}
+
+/// Refresh topology and derive Git lessons before publishing the new bundle.
+pub fn initialize(repo: &Path, path: &str, max_commits: usize) -> Result<IndexSummary> {
+    anyhow::ensure!(path.ends_with(".rl"), "Use a .rl bundle for init");
+    rebuild::rebuild(repo,path,&IndexOptions { max_commits, fresh:true },true)
+}
+
+fn build(repo: &Path, db_path: &str, opts: &IndexOptions, previous: Option<Connection>, mine: bool) -> Result<IndexSummary> {
     let t0 = Instant::now();
     let repo = repo.canonicalize().with_context(|| format!("repo path {}", repo.display()))?;
     let paths = walk(&repo);
@@ -760,7 +776,7 @@ pub fn index_repo(repo: &Path, db_path: &str, opts: &IndexOptions) -> Result<Ind
     // ---- write
     let tw = Instant::now();
     if opts.fresh && Path::new(db_path).exists() {
-        std::fs::remove_file(db_path).with_context(|| format!("removing old {db_path}"))?;
+        anyhow::bail!("Use a .rl bundle for a memory-preserving refresh");
     }
     if let Some(parent) = Path::new(db_path).parent() {
         if !parent.as_os_str().is_empty() {
@@ -852,6 +868,14 @@ pub fn index_repo(repo: &Path, db_path: &str, opts: &IndexOptions) -> Result<Ind
     )?;
     conn.commit()?;
 
+    if let Some(old) = previous {
+        summary.restored_lessons = rebuild::restore(old,&mut conn)?;
+    }
+    if mine && !recs.is_empty() && !hist.commits.is_empty() {
+        let options = crate::mine::MineOptions { max_commits:opts.max_commits,..Default::default() };
+        let report = crate::mine::mine(&mut conn,&repo,&options)?;
+        summary.mined_lessons = report["written"].as_u64().unwrap_or_default() as usize;
+    }
     let st = db::stats(&mut conn)?;
     summary.nodes = st["nodes"].as_i64().unwrap_or(0);
     summary.edges = st["edges"].as_i64().unwrap_or(0);

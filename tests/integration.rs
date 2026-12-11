@@ -458,3 +458,99 @@ fn snapshot_preserves_existing_memory_and_reports_tracked_changes() {
     assert_eq!(std::fs::read(&output).unwrap(), bytes);
     assert_eq!(std::fs::read_to_string(root.join(".repocortex/cortex.rl")).unwrap(), "existing agent memory");
 }
+
+#[test]
+fn refresh_preserves_memory_and_reattaches_evidence_after_absence() {
+    let (repo, _out, path) = indexed();
+    let name = "src/wal.rs";
+    let note = "Append records only after checking the wal layout version";
+    let stored = {
+        let database = db::open(&path).unwrap();
+        let mut c = database.connect().unwrap();
+        let mut input = lesson("first", name, "wal.layout", "obsolete advice");
+        input.at = Some("2026-01-01T00:00:00Z".into());
+        memory::record_lesson(&mut c, &input).unwrap();
+        input.summary = note.into();
+        input.agent_id = "second".into();
+        input.at = Some("2026-01-02T00:00:00Z".into());
+        input.symbol = Some("append".into());
+        memory::record_lesson(&mut c, &input).unwrap();
+        c.query("MATCH (l:Lesson {agent_id:'second'}),(f:File {path:'src/checkpoint.rs'}),(c:Commit)
+                 WITH l,f,c LIMIT 1 CREATE (l)-[:DERIVED_FROM {firstLine:3,secondLine:9}]->(f) CREATE (l)-[:OBSERVED_AT]->(c)").unwrap();
+        rows(&mut c, "MATCH (l:Lesson)-[:FROM]->(e:Episode) RETURN l.id AS id,e.id AS ep,l.embedding AS v,l.validTo AS until,l.closedAt AS closed,l.recordedAt AS at ORDER BY id")
+    };
+    let run = |cmd:&str| {
+        let o = Command::new(env!("CARGO_BIN_EXE_repocortex"))
+            .current_dir(repo.path()).args([cmd,".","--db",&path])
+            .args(if cmd=="init" {vec!["--no-config"]} else {vec![]})
+            .output().unwrap();
+        assert!(o.status.success(),"{}",String::from_utf8_lossy(&o.stderr));
+    };
+    let source = std::fs::read_to_string(repo.path().join(name)).unwrap();
+    std::fs::remove_file(repo.path().join(name)).unwrap();
+    run("index");
+    {
+        let mut c = db::open_read_only(&path).unwrap().connect().unwrap();
+        assert_eq!(db::scalar_i64(&mut c,"MATCH (:Lesson)-[:SUPERSEDES]->(l:Lesson) RETURN count(l)").unwrap(),1);
+        assert_eq!(db::scalar_i64(&mut c,"MATCH (f:File {path:'src/wal.rs'}) RETURN count(f)").unwrap(),0);
+    }
+    write(repo.path(),name,&format!("\n\n{source}"));
+    run("init");
+    run("index");
+    let mut c = db::open_read_only(&path).unwrap().connect().unwrap();
+    assert_eq!(stored,rows(&mut c,"MATCH (l:Lesson {source:'agent'})-[:FROM]->(e:Episode)-[:TOUCHED]->(:File)
+        RETURN l.id AS id,e.id AS ep,l.embedding AS v,l.validTo AS until,l.closedAt AS closed,l.recordedAt AS at ORDER BY id"));
+    assert_eq!(db::scalar_i64(&mut c,"MATCH (:Lesson)-[:APPLIES_TO]->(s:Symbol {name:'append'}) RETURN count(s)").unwrap(),1);
+    assert_eq!(db::scalar_i64(&mut c,"MATCH (:Commit)<-[:OBSERVED_AT]-(l:Lesson)-[d:DERIVED_FROM]->(:File)
+        WHERE d.firstLine=3 AND d.secondLine=9 RETURN count(l)").unwrap(),1);
+    let answer = queries::recall_lessons(&mut c,note,Some(name),5).unwrap();
+    assert_eq!(answer["results"][0]["summary"],note);
+}
+
+#[test]
+fn refresh_never_replaces_an_unreadable_or_busy_store() {
+    let (repo, _out, path) = indexed();
+    let refresh = || indexer::index_repo(repo.path(),&path,&indexer::IndexOptions::default());
+    {
+        let db = db::open(&path).unwrap();
+        let mut c = db.connect().unwrap();
+        assert!(refresh().is_err());
+        assert_eq!(db::scalar_i64(&mut c,"MATCH (f:File) RETURN count(f)").unwrap(),8);
+    }
+    std::fs::write(&path, b"preserve prior data").unwrap();
+    assert!(refresh().is_err());
+    assert_eq!(std::fs::read(&path).unwrap(), b"preserve prior data");
+}
+
+#[test]
+fn browser_notes_reach_the_hook_once_and_reject_mismatched_snapshots_atomically() {
+    let (_repo, out, path) = indexed();
+    let file = out.path().join("browser.json");
+    let mut snapshot = {
+        let mut c=db::open_read_only(&path).unwrap().connect().unwrap();
+        repocortex::export::export(&mut c,&Default::default()).unwrap()
+    };
+    let note = |i, summary:&str| json!({"id":format!("reviewer-{i}"),"file":"src/wal.rs",
+        "summary":summary,"severity":"high","at":format!("2026-12-01T00:00:0{i}.010Z")});
+    snapshot["notes"]=json!([note(1,"obsolete advice"),note(2,"check layout before appending")]);
+    let apply=|data:&Json|{
+        std::fs::write(&file,data.to_string()).unwrap();
+        Command::new(env!("CARGO_BIN_EXE_repocortex")).arg("apply-notes").arg(&file).args(["--db",&path]).output().unwrap()
+    };
+    let mut wrong=snapshot.clone();
+    wrong["snapshot"]["commits"]=json!([]);
+    assert!(!apply(&wrong).status.success());
+    let mut invalid=snapshot.clone();
+    invalid["notes"][1]["file"]=json!("unknown.rs");
+    assert!(!apply(&invalid).status.success());
+    for expected in [2,0] {
+        let o=apply(&snapshot);
+        assert!(o.status.success(),"{}",String::from_utf8_lossy(&o.stderr));
+        assert_eq!(serde_json::from_slice::<Json>(&o.stdout).unwrap()["written"],expected);
+    }
+    let mut c=db::open_read_only(&path).unwrap().connect().unwrap();
+    let r=repocortex::review::review(&mut c,&["src/wal.rs".into()]).unwrap();
+    let context=repocortex::review::agent::hook(&r).unwrap().to_string();
+    assert!(context.contains("check layout before appending") && !context.contains("obsolete advice"));
+    assert_eq!(db::scalar_i64(&mut c,"MATCH (:Lesson)-[:SUPERSEDES]->(l:Lesson) RETURN count(l)").unwrap(),1);
+}

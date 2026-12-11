@@ -59,3 +59,13 @@ impl Ranker {
             .ok_or_else(|| error("Invalid replay trial"))
     }
 }
+
+/// Same hook envelope and MCP result as the native transports.
+#[wasm_bindgen]
+pub fn agent_payloads(input: &str) -> Result<String, JsValue> {
+    let report = serde_json::from_str(input).map_err(error)?;
+    Ok(serde_json::json!({
+        "hook": review::agent::hook(&report),
+        "mcp": review::agent::tool_result(report),
+    }).to_string())
+}

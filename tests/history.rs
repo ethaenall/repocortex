@@ -166,6 +166,10 @@ fn challenge_uses_fresh_clones_and_replaces_previous_evidence() {
         let store = db::open(path).unwrap();
         let mut c = store.connect().unwrap();
         let result = review::review(&mut c, &["src/new.rs".into()]).unwrap();
+        let measured=&result["test_plan"]["observations"];
+        assert_eq!(measured.as_array().unwrap().len(),1);
+        assert_eq!(measured[0]["kind"], if expected==1 {"survived"} else {"caught"});
+        if expected==2 {assert_eq!(measured[0]["name"],"check_api");}
         let warnings: Vec<_> = result["warnings"]
             .as_array()
             .unwrap()
@@ -235,4 +239,13 @@ fn test_receipts_link_to_the_right_commit_and_test_or_roll_back() {
         2
     );
     assert_eq!(db::scalar_i64(&mut c,"MATCH (:Commit)<-[:OBSERVED_AT]-(l:Lesson)-[:DERIVED_FROM]->(:File {path:'src/api.rs'}) WHERE l.closedAt IS NULL RETURN count(l)").unwrap(),1);
+    let review=repocortex::review::review(&mut c,&["src/new.rs".into()]).unwrap();
+    let checks=&review["test_plan"]["observations"];
+    assert_eq!(checks.as_array().unwrap().len(),1);
+    assert_eq!(checks[0]["test"],"src/api.rs");
+    assert_eq!(checks[0]["firstLine"],2);
+    assert!(repocortex::review::agent::hook(&review).unwrap().to_string().contains("src/api.rs lines 2, 1"));
+    let exported=repocortex::export::export(&mut c,&Default::default()).unwrap();
+    assert_eq!(exported["observations"],*checks);
+
 }

@@ -1,6 +1,7 @@
 import "@fontsource-variable/geist";
 import "@fontsource-variable/geist-mono";
 import "./workspace.css";
+import { agentInspector } from "./agent";
 import {
   Engine,
   boot,
@@ -123,8 +124,7 @@ function route() {
   guide = -1;
   const q = hash();
   caseController?.abort();
-  const witness =
-    q.has("witness") || (!location.hash && !local && !location.search);
+  const witness = q.has("witness");
   if (q.has("lab") || witness) {
     stopTrace();
     map?.destroy();
@@ -229,6 +229,8 @@ function route() {
     selected = Number(q.get("pick")) || 0;
     codeOnly = q.has("code");
     review();
+    if (q.has("agent"))
+      inspectAgent(q.get("target") ?? "", q.get("agent") ?? "hook");
   }
 }
 function updateFiles(next: string[]) {
@@ -244,6 +246,22 @@ function updateFiles(next: string[]) {
   dialog.close();
   review();
 }
+function inspectAgent(path: string, initial: string) {
+  stopTrace();
+  agentInspector({
+    engine,
+    path: paths().includes(path) ? path : files[0],
+    initial,
+    open,
+    commit,
+    bundled: !local,
+    save: () => download(true),
+    refresh() {
+      bindHeader();
+      review();
+    },
+  });
+}
 function review() {
   stopTrace();
   map?.destroy();
@@ -257,7 +275,7 @@ function review() {
   main.innerHTML = `<section class="visual" aria-labelledby="maptitle">
     <div class="maphead">
       <div><h1 id="maptitle">Impact map</h1><p>Find files your change might be missing.</p></div>
-      <div class="toggle"><button data-act="code" aria-pressed="${codeOnly}">Code only</button><button data-act="git" aria-pressed="${!codeOnly}">${icon("GitBranch", 14)}With Git</button></div>
+      <div class="mapControls"><button data-act="agent" class="solid" id="agentButton" aria-label="Agent inspector">${icon("Terminal", 16)}<span>Agent<span> inspector</span></span></button><div class="toggle"><button data-act="code" aria-pressed="${codeOnly}">Code only</button><button data-act="git" aria-pressed="${!codeOnly}">${icon("GitBranch", 14)}With Git</button></div></div>
     </div>
     <div class="changes">${engine.seed.meta.range ? `<button class="branch" data-act="range">${icon("GitPullRequest")}PR · ${plural(engine.seed.meta.range.impacts.length, "declaration")}</button>` : ""}${files.map((f, i) => `<span class="chip"><button data-act="replace" data-i="${i}">${icon("FileCode2", 15)}${fileName(f)}</button>${files.length > 1 ? `<button data-remove="${i}" aria-label="Remove ${esc(f)}">${icon("X", 14)}</button>` : ""}</span>`).join("")}
     <button class="add" data-act="search">${icon("Plus", 15)}Add file</button>
@@ -265,6 +283,7 @@ function review() {
     ${!local && (files.length > 1 || files[0] !== demo) ? `<button data-act="reset" class="reset">${icon("RotateCcw", 14)}Reset</button>` : ""}</div>
     <div id="map">
       <svg role="img" aria-label="Impact graph. Blue files are linked by imports or calls. Orange files changed together without a code link. Select a file in the review list for details."></svg>
+      ${!local && files.length === 1 && files[0] === demo ? `<button class="agentReplay" data-act="agent" data-view="trial">${icon("Play", 14)}<span>Replay agent test</span><small>PR #1400</small></button>` : ""}
       <div class="maptools"><button data-act="minus" aria-label="Zoom out">${icon("Minus")}</button><span class="zoom">100%</span><button data-act="plus" aria-label="Zoom in">${icon("Plus")}</button><button data-act="fit" aria-label="Fit map">${icon("Scan")}</button></div>
     </div>
     <div id="trace" hidden></div>
@@ -361,6 +380,12 @@ function inspector() {
     const plan = report.test_plan;
     content =
       results.panel(engine, report) +
+      (plan.observations ?? [])
+        .map(
+          (o) =>
+            `<section class="note"><div class="eyebrow">Recorded · ${esc(o.kind)} · ${commit(o.sha)}</div><h3>${fileName(o.file)}</h3><p>${esc(o.summary)}</p>${o.test ? fmt(o.test) : ""}</section>`,
+        )
+        .join("") +
       `<p class="quiet">Tests selected to reach the most changed files in five picks or fewer. Graph links suggest what to run. They don’t measure test coverage.</p>` +
       plan.tests
         .map(
@@ -417,7 +442,7 @@ function detail(c: Candidate) {
     <p>${pair && files.length > 1 ? `Most joint commits with <strong>${esc(short(pair.file))}</strong>. ` : ""}Without Git history, this file ${c.without_history_rank ? "ranks " + rank(c.without_history_rank) : "drops out of the ranking"}.</p>
     ${warning ? `<button class="warn" data-tab="memory">${icon("BookOpen", 15)}${warning.source === "reviewer" ? "Your lesson" : warning.source === "seed" ? "Demo lesson" : warning.source === "witness" ? "Generated test" : warning.source === "challenge" ? "Test lab" : warning.source === "git-mined" ? "Git lesson" : "Agent lesson"} · ${esc(warning.severity)} priority ${icon("ChevronRight", 15)}</button>` : ""}
     ${pair?.count ? `<button class="traceLink plain" data-act="trace">${icon("History", 15)}Trace ${plural(pair.count, "joint commit")} on map ${icon("ArrowRight", 14)}</button>` : ""}
-    <div class="actions"><button data-evidence="${paths().indexOf(c.file)}">${icon("GitCommitHorizontal", 17)}Evidence</button><button data-add="${paths().indexOf(c.file)}">${icon("Plus")}Add to change</button></div></section>`;
+    <div class="actions"><button data-act="agent" data-path="${esc(c.file)}" aria-label="Inspect agent hook for ${esc(c.file)}">${icon("Terminal", 16)}Hook</button><button data-evidence="${paths().indexOf(c.file)}">${icon("GitCommitHorizontal", 17)}Evidence</button><button data-add="${paths().indexOf(c.file)}">${icon("Plus")}Add to change</button></div></section>`;
 }
 function evidence(c: Candidate, fitRank?: number) {
   const picked = paths().indexOf(c.file);
@@ -490,7 +515,11 @@ function learn(path?: string) {
   const priority = $("priority") as HTMLSelectElement;
   const edit = () => {
     const file = select.value;
-    const last = [...engine.notes].reverse().find((n) => n.file === file);
+    const last =
+      [...engine.notes].reverse().find((n) => n.file === file) ??
+      engine.seed.lessons.find(
+        (l) => l.file === file && l.slot === "review.followup" && !l.closedAt,
+      );
     text.value = last?.summary ?? "";
     priority.value = last?.severity ?? "medium";
     $("record").textContent = last ? "Save correction" : "Record lesson";
@@ -918,6 +947,9 @@ function neighbors() {
 }
 function action(a: string, b: HTMLElement) {
   switch (a) {
+    case "agent":
+      inspectAgent(b.dataset.path ?? files[0], b.dataset.view ?? "hook");
+      break;
     case "trace":
       stopTrace();
       if (map) closeTrace = trace(engine, map, links()[selected], commit, open);
@@ -991,7 +1023,7 @@ function action(a: string, b: HTMLElement) {
     case "query":
       open(
         "Live Cypher",
-        `<h3>Shared commit evidence</h3><pre>${esc(PROOF_QUERY)}</pre><h3>Active lessons</h3><pre>${esc(WARNING_QUERY)}</pre><h3>Correct a lesson</h3><pre>${esc(CORRECT_QUERY)}</pre><p>These queries run against the review projection. The graph explorer has a separate symbol and vector projection.</p>`,
+        `<h3>Shared commit evidence</h3><pre>${esc(PROOF_QUERY)}</pre><h3>Active lessons</h3><pre>${esc(WARNING_QUERY)}</pre><h3>Correct a lesson</h3><pre>${esc(CORRECT_QUERY)}</pre><p>These queries run against the review projection. The agent inspector runs vector recall and reads episode history on this same graph.</p>`,
       );
       break;
     case "guide":
@@ -1102,6 +1134,8 @@ function action(a: string, b: HTMLElement) {
   }
 }
 function wire() {
+  $("repo").removeAttribute("disabled");
+  $("guide").removeAttribute("disabled");
   $("exploreLink").onclick = (e) => {
     if (local) {
       e.preventDefault();
@@ -1162,7 +1196,7 @@ function wire() {
       const i = +d.node;
       open(
         "Connected file",
-        `${fmt(paths()[i])}<p>Connected to the change by one or two import or call steps.</p><button data-add="${i}" class="solid">${icon("Plus")}Add to change</button>`,
+        `${fmt(paths()[i])}<p>Connected to the change by one or two import or call steps.</p><button class="outline" data-act="agent" data-path="${esc(paths()[i])}">Inspect agent hook</button> <button data-add="${i}" class="solid">${icon("Plus")}Add to change</button>`,
       );
     } else if (d.add) {
       const f = paths()[+d.add],

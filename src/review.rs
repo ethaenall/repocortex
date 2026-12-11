@@ -32,6 +32,8 @@ use serde_json::{json, Value as Json};
 use crate::db::{self, list, params, s};
 use crate::coupling::{MAX_FILES_PER_COMMIT, MIN_CONFIDENCE, MIN_COUNT};
 
+#[path = "review/agent.rs"]
+pub mod agent;
 #[path = "review/boost.rs"]
 pub mod boost;
 #[path = "review/adapt.rs"]
@@ -628,6 +630,16 @@ pub fn plan(corpus: &Corpus, files: &[String]) -> Json {
     plan_with(corpus, &History::full(corpus), files, None)
 }
 
+/// Resolve observed behavior through active memory. Native and browser reviews
+/// use the same path through source, lesson, measured revision and test file.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn observations(conn:&mut Connection, files:Option<&[String]>) -> Result<Vec<Json>> {
+    db::rows(conn, include_str!("../web/src/observations.cypher"),params(vec![
+        ("all",relate::Value::Bool(files.is_none())),
+        ("files",list(files.unwrap_or_default().iter().map(s).collect())),
+    ]))
+}
+
 /// Share one candidate pass between the base model and the local reranker.
 pub fn plan_with(corpus:&Corpus, hist:&History, files:&[String], local:Option<&adapt::Local>) -> Json {
     let mut known: Vec<String> = files.iter().filter(|f| corpus.file(f).is_some()).cloned().collect();
@@ -779,7 +791,7 @@ pub fn review_tests(
         "MATCH (l:Lesson)-[:APPLIES_TO]->(f:File) WHERE f.path IN $w AND l.closedAt IS NULL \
          RETURN f.path AS file, l.slot AS slot, l.severity AS severity, l.summary AS summary, coalesce(l.source, 'agent') AS source, \
                 f.path IN $s AS in_change \
-         ORDER BY CASE l.severity WHEN 'critical' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2 ELSE 3 END, file",
+         ORDER BY CASE l.severity WHEN 'critical' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2 ELSE 3 END, file, slot",
         params(vec![("w", paths(&watch)), ("s", paths(&known))]),
     )?;
     if warnings
@@ -787,6 +799,10 @@ pub fn review_tests(
         .any(|w| matches!(w["severity"].as_str(), Some("critical" | "high")))
     {
         result["verdict"] = json!("REVIEW");
+    }
+    let observed=observations(conn,Some(&known))?;
+    if !observed.is_empty() {
+        result["test_plan"]["observations"]=json!(observed);
     }
     result["warnings"] = json!(warnings);
     result["compute_ms"] = json!((t.elapsed().as_secs_f64() * 1e5).round() / 100.0);

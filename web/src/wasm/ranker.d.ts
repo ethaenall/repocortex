@@ -12,11 +12,17 @@ export class Ranker {
     review(paths: string): string;
 }
 
+/**
+ * Same hook envelope and MCP result as the native transports.
+ */
+export function agent_payloads(input: string): string;
+
 export type InitInput = RequestInfo | URL | Response | BufferSource | WebAssembly.Module;
 
 export interface InitOutput {
     readonly memory: WebAssembly.Memory;
     readonly __wbg_ranker_free: (a: number, b: number) => void;
+    readonly agent_payloads: (a: number, b: number, c: number) => void;
     readonly ranker_diagnose: (a: number, b: number, c: number, d: number, e: number, f: number) => void;
     readonly ranker_junit: (a: number, b: number, c: number, d: number, e: number, f: number) => void;
     readonly ranker_local: (a: number, b: number, c: number, d: number) => void;

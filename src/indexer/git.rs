@@ -53,6 +53,17 @@ pub fn read_history(repo: &Path, max_commits: usize, indexed: &HashSet<String>) 
         .output()
         .context("running git log")?;
     if !out.status.success() {
+        // A just-created repository has a symbolic HEAD and no commits.
+        // Keep genuine log errors visible instead of publishing partial history.
+        let head = Command::new("git").arg("-C").arg(repo).args(["symbolic-ref", "-q", "HEAD"]).output()?;
+        if head.status.success() {
+            let branch = String::from_utf8_lossy(&head.stdout);
+            let found = Command::new("git").arg("-C").arg(repo)
+                .args(["show-ref", "--verify", "--quiet", branch.trim()]).status()?;
+            if found.code() == Some(1) {
+                return Ok(GitHistory::default());
+            }
+        }
         bail!("git log failed: {}", String::from_utf8_lossy(&out.stderr));
     }
     Ok(analyze(&String::from_utf8_lossy(&out.stdout), indexed))

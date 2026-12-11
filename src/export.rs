@@ -137,6 +137,7 @@ pub fn export(conn: &mut Connection, opts: &ExportOptions) -> Result<Json> {
     let trials = crate::review::ledger(&corpus);
     Ok(json!({
         "snapshot": snapshot,
+        "observations": crate::review::observations(conn,None)?,
         "revisions": revisions,
         "trials": trials,
         "meta": {

@@ -403,7 +403,7 @@ impl McpServer {
                     "protocolVersion": version,
                     "capabilities": {"tools": {"listChanged": false}},
                     "serverInfo": {"name": "repocortex", "title": "RepoCortex", "version": env!("CARGO_PKG_VERSION")},
-                    "instructions": "RepoCortex: codebase topology + bi-temporal agent memory in one Relate .rl file. Call blast_radius before editing a file, recall_lessons before starting a task, and record_lesson when you learn something the next agent must know."
+                    "instructions": "RepoCortex: codebase topology + bi-temporal agent memory in one Relate .rl file. Call review_changes before editing files, recall_lessons before starting a task, and record_lesson when you learn something the next agent must know."
                 })
             }
             "ping" => json!({}),
@@ -420,11 +420,7 @@ impl McpServer {
                 match self.run_tool(name, &args) {
                     Ok(v) => {
                         eprintln!("[mcp] {name} ok in {:.2} ms", t.elapsed().as_secs_f64() * 1e3);
-                        json!({
-                            "content": [{"type": "text", "text": serde_json::to_string_pretty(&v).unwrap_or_default()}],
-                            "structuredContent": v,
-                            "isError": false
-                        })
+                        crate::review::agent::tool_result(v)
                     }
                     Err(e) => {
                         eprintln!("[mcp] {name} error: {e:#}");

@@ -3,7 +3,7 @@
 //! Writes (merging, never clobbering) two files in the repository:
 //! * `.mcp.json` gets an `mcpServers.repocortex` entry for the MCP tools;
 //! * `.claude/settings.json` gets a `PreToolUse` hook on `Edit|MultiEdit|Write`
-//!   that runs `repocortex hook`, so the agent sees blast radius, hidden
+//!   that runs `repocortex hook`, so the agent sees local rankings, tests, hidden
 //!   co-change partners and lessons before every edit.
 //!
 //! Running it again replaces RepoCortex's own entries and leaves every other

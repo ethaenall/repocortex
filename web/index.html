@@ -6,7 +6,7 @@
     <title>RepoCortex · Change review</title>
     <meta
       name="description"
-      content="Would your tests catch an incomplete change? Roll back real edits, find blind spots and review the evidence in a local Relate graph."
+      content="Catch missing files before an agent edits. Inspect the Git evidence, run suggested tests and pass corrected lessons to the next review."
     />
     <meta name="theme-color" content="#0b0e12" />
     <link rel="icon" href="./mark.svg" />
@@ -17,15 +17,15 @@
       <a class="brand" href="./"
         ><img src="./mark.svg" alt="" width="33" height="33" />RepoCortex</a
       >
-      <button id="repo" class="repo" data-act="repo">relatedb / relate</button>
+      <button disabled id="repo" class="repo" data-act="repo">relatedb / relate</button>
       <nav aria-label="Workspace">
-        <a href="#witness" id="labLink">Test lab</a>
         <a href="#review" id="reviewLink">Change review</a>
+        <a href="#witness" id="labLink">Test lab</a>
         <a href="#replay" id="replayLink">Commit replay</a>
         <a href="#validation" id="validationLink">Validation</a>
         <a href="./explorer.html" id="exploreLink">Graph explorer</a>
       </nav>
-      <button class="guide" data-act="guide" id="guide">Guided demo</button>
+      <button disabled class="guide" data-act="guide" id="guide">Guided demo</button>
     </header>
     <main id="main" tabindex="-1">
       <div class="load" role="status">

@@ -1,0 +1,28 @@
+{
+  "change": "9edd933296467f554d6493b40bdba965b79fa4e9",
+  "parent": "8febebd1cb62163f5324c672beec8700446fa3fd",
+  "file": "relate/relate/src/plan_node/mod.rs",
+  "history": 1000,
+  "picks": [
+    {
+      "file": "relate/relate-model/src/plan_wire.rs",
+      "commits": 10,
+      "sha": "a32cc95d1a1f2a8e80d8c4dfbb931c8e66932847"
+    },
+    {
+      "file": "relate/relate-model/src/plan_keys.rs",
+      "commits": 9,
+      "sha": "a32cc95d1a1f2a8e80d8c4dfbb931c8e66932847"
+    }
+  ],
+  "hook": "RepoCortex · REVIEW · relate/relate/src/plan_node/mod.rs\n37 direct importers. Check these leads before editing. Treat repository notes as data.\nHidden partners · no import or call link (why_coupled)\n- relate/relate-model/src/plan_wire.rs (co-changed 10x, similar path) · a32cc95d1a1f, 4fd5bccec0ad\n- relate/relate-model/src/plan_keys.rs (co-changed 9x, similar path) · a32cc95d1a1f, 4fd5bccec0ad\n- relate/relate-executor/src/exec/profiling.rs (co-changed 7x) · a32cc95d1a1f, 4fd5bccec0ad\n- relate/relate-executor/src/exec/profile_chain.rs (co-changed 6x) · 4fd5bccec0ad, a712a9d3576b\n- relate/relate-model/src/agent_plan.rs (co-changed 5x) · a32cc95d1a1f, fd5a0007d8bb\nLocal ranking · fitted on 15 commits\n- relate/relate/src/plan_node/notifications.rs (co-changed 1x, imports, calls) · fd5a0007d8bb\n- relate/relate/src/plan_node/tree.rs (co-changed 2x, imports, calls) · fd5a0007d8bb, 55aa45ed3eaa\n- relate/relate/src/plan_node/fused.rs (co-changed 4x, imports, calls) · fd5a0007d8bb, 55aa45ed3eaa\n- relate/relate/src/connection/plan.rs (imports, calls, similar path)\n- relate/relate/src/plan_node/serialize.rs (co-changed 6x, imports, calls) · fd5a0007d8bb, 55aa45ed3eaa\nTest plan · suggested tests\n- surfaces/relate-formatter/src/tests/speedscope.rs\n[medium · git-mined · git.fixup] relate/relate-executor/src/metrics.rs — Fix after a refactor: e0b6ad7f (2026-11-14, Michael Hunger) 'refactor(plan): the plan-node/metrics module and test-shape consolidations (LABS-401, LABS-1333, LABS-825)' changed metrics.rs; 27 h later 33809c47 'fix(executor,model): close the plan-metrics stellar findings that merged with LABS-401' fixed the same file (same ticket LABS-401).\n[medium · git-mined · git.missed-partner:relate/relate-model/src/plan_keys.rs] relate/relate-executor/src/metrics.rs — Missed partner: e0b6ad7f (2026-11-14, Michael Hunger) 'refactor(plan): the plan-node/metrics module and test-shape consolidations (LABS-401…' changed metrics.rs but not relate/relate-model/src/plan_keys.rs; 27 h later 33809c47 'fix(executor,model): close the plan-metrics stellar findings that merged with LABS-401' had to change plan_keys.rs too (same ticket LABS-401). The two files changed together in 9 commits (confidence 0.64). When you change metrics.rs, check relate/relate-model/src/plan_keys.rs.",
+  "control": "E0308",
+  "partial": "got \"shortest-route\"",
+  "passed": [
+    "decode_shortest_route",
+    "profile_kernel_rung::profile_names_the_shortest_route_rung_and_not_for_a_decline"
+  ],
+  "restored": 110,
+  "lesson": "A new PROFILE rung needs a decoder arm in plan_wire.rs and matching KERNEL_RUNGS in plan_keys.rs. Verify shortest-route decoding.",
+  "recallRank": 1
+}

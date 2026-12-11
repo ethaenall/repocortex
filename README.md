@@ -1,12 +1,24 @@
 # RepoCortex
 
-**95 assertions passed. A regression shipped. Can we write the missing test from the examples that were already there?**
+**Catch the files a coding agent forgot. Leave the next agent a tested correction.**
 
-RepoCortex uses [Relate](https://github.com/relatedb/relate) to find combinations that tests leave out, generates a runnable regression test and compares real revisions. Your next coding agent can retrieve that evidence before editing the same file.
+RepoCortex reads the code and Git history of a repository into one embedded [Relate](https://github.com/relatedb/relate) graph. Before an edit it tells an agent which files to inspect, which commits link them and which tests to try. An agent can correct a lesson and find it again after the next index refresh.
 
-[Watch the 118-second demo](docs/RepoCortex-demo.mp4) · [Generate a test](docs/WITNESS.md) · [Challenge a change](docs/TEST-LAB.md) · [Check 982 trials](docs/VALIDATION.md) · [Connect an agent](#mcp-plug-it-into-claude-code-or-any-mcp-host)
+[Watch the 110-second walkthrough](docs/RepoCortex-demo.mp4) · [Reproduce the agent replay](docs/AGENT.md) · [Inspect the native trace](web/src/agent-trace.json) · [Check the evaluation](docs/VALIDATION.md)
 
-![RepoCortex combines characters from two existing test cases, runs both versions and offers a generated Node test.](docs/img/discovery.png)
+![RepoCortex finds five partners of plan_node/mod.rs that have no import or call link.](docs/img/impact-map.png)
+
+## Did the advice change an outcome?
+
+We held back two file edits from [Relate PR #1400](https://github.com/relatedb/relate/commit/9edd933296467f554d6493b40bdba965b79fa4e9). On the **parent** graph, a review of `plan_node/mod.rs` picked `plan_wire.rs` and `plan_keys.rs` as the first two hidden partners. Neither had a direct import or call link.
+
+| Edits restored from Git | What actually ran |
+|---|---|
+| Neither | Rust rejected a three-entry table with four values, E0308. |
+| Only `plan_keys.rs` | Compilation succeeded. The decoder rejected `shortest-route`. |
+| Both recommendations | Our decoder check and Relate’s upstream PROFILE integration test passed. |
+
+The [replay](scripts/agent-trace.py) uses a fixed selection rule and the actual hook and MCP processes. Git supplies the original edits. We then wrote a correction, rebuilt the index and started another MCP process. Vector recall returned the correction first. This is one deliberately selected historical case. [The separate held-out evaluation](docs/VALIDATION.md) measures file recovery on 477 trials.
 
 ## Try it in a minute
 
@@ -20,7 +32,15 @@ npm run dev
 
 Open the printed address. No database installation, API key or hosted model is needed. The exported data and Rust WebAssembly module are checked in.
 
-**Start in Test lab.** Your browser runs the original JavaScript from [camelcase 5.3.0](https://github.com/sindresorhus/camelcase/releases/tag/v5.3.0). All 95 assertions in its test file pass. Yet a field named `account2Id` became `account2id`.
+1. Choose **Replay agent test** on the impact map to inspect both failures, the recorded parent hook and the upstream test names.
+2. Choose **Try this lesson in the live graph** and **Record lesson**. The edit hook now includes it. Choose **Use revision** and **Save correction**.
+3. Open **Recall**. Search active lessons or click a previous version to query what was known at that time. Open **MCP** for the structured result or full JSON-RPC example. Use the path selector to try another file.
+
+![The live PreToolUse inspector with a local reviewer lesson and its provenance.](docs/img/agent-inspector.png)
+
+## Can a passing suite miss a real regression?
+
+**Choose Test lab.** Your browser runs the original JavaScript from [camelcase 5.3.0](https://github.com/sindresorhus/camelcase/releases/tag/v5.3.0). All 95 assertions in its test file pass. Yet a field named `account2Id` became `account2id`.
 
 1. Open **Explore the graph**. None of the 41 direct single-string calls pairs a digit with an uppercase letter. Relate finds the unused transition and supplies a `6` from line 50 and an `F` from line 11. The old version returns `6F`. The release returns `6f`.
 2. Choose **Test the upstream fix**. Only now does the browser load the actual fix committed about 50 hours later. It returns `6F`. Choose **?F** to see a second difference the fix left alone. A developer still decides which behavior to keep.
@@ -43,8 +63,6 @@ Open the printed address. No database installation, API key or hosted model is n
 ## What might your agent have forgotten?
 
 Choose **Review** to open the impact map. A single embedded database connects source code, Git history and lessons from previous changes.
-
-![The producer of Relate query plans and its five hidden partners](docs/img/impact-map.png)
 
 1. Pick **Code only** and then **With Git**. An agent is changing `plan_node/mod.rs`. The importer list misses a decoder in a different crate.
 2. Click **Trace 13 joint commits on map** and scrub through the changes. Open **Evidence** on `plan_wire.rs`. A live Cypher query finds **13 commits** that touched both. Use **Add to change** to rerank the remaining files, then reset. **Tests** names what to check, and **Copy for agent** includes the supporting commit IDs.
@@ -104,7 +122,7 @@ cargo build --release --locked
 
 Open the repository menu in the browser and choose **Open review.json**. The snapshot command builds a temporary Relate store, mines Git history and selects tracked changes against HEAD. It reports unindexed paths separately. Untracked files are outside the default diff. For a clean checkout, replace the sample file or paste paths from `git diff --name-only A..B`. The command refuses to overwrite an existing export. Private snapshots can contain paths, signatures, authors, commit subjects and lesson text. Keep them local.
 
-For persistent agent integration, run `cargo install --path . --locked` here and `repocortex init` at a fresh repository root. It creates `.repocortex/cortex.rl` and merges Claude Code hook and MCP settings. `--no-config` skips configuration. **Index and init rebuild the selected store.** Use `snapshot` for a disposable review or `export-web --db PATH --out FILE` to preserve an existing store and its lessons.
+For persistent integration, run `cargo install --path . --locked` here, then `repocortex init` at your Git root. This mines history into `.repocortex/cortex.rl` and merges the Claude Code hook and MCP settings. Use `--no-config` to skip configuration. Both `index` and `init` stage a fresh graph and retain non-demo memory. **Index now defaults to the project store.** Use an explicit `--db` for a different bundle. [Export a review and apply its corrections back to the matching native graph](docs/AGENT.md#use-your-own-store).
 
 ### Review a pull request
 
@@ -282,7 +300,7 @@ The committed store [`data/relate-repo.rl`](data/relate-repo.rl) indexes **relat
 | `recall_lessons` (filtered vector search + graph re-rank) | **1.5–7 ms** |
 | `blast_radius` (imports ∪ calls ∪ co-change ∪ warnings) | **~55–170 ms** over 159k edges |
 | 4-agent swarm | 40/40 transactions committed, **typically 6–15 write-write conflicts retried, 0 lost writes** |
-| End to end | CLI or hook process including a cold open of the 24 MB store: **~0.8–0.9 s**. Full numbers: [docs/BENCHMARKS.md](docs/BENCHMARKS.md) |
+| End to end | Cold CLI and warmed MCP timings depend on the build and machine. See [docs/BENCHMARKS.md](docs/BENCHMARKS.md) |
 | Browser | 9.5 MB Relate WASM boots in **~90 ms** and loads the 504-node core subgraph in **~230 ms**. All Cypher runs client-side in 1–35 ms |
 
 <details>
@@ -310,7 +328,7 @@ The committed store [`data/relate-repo.rl`](data/relate-repo.rl) indexes **relat
 
 ## Three ways it reaches an agent
 
-- **Before an edit, automatically: a Claude Code hook.** `repocortex hook` reads the `PreToolUse` event for `Edit`/`Write` and returns `additionalContext`: what depends on the file, its hidden co-change partners and every active agent lesson. The agent sees it before it writes a line. The hook skips unknown files. Drop [`examples/claude-code-settings.json`](examples/claude-code-settings.json) into `.claude/settings.json`.
+- **Before an edit** the Claude Code hook runs the same review as MCP. It shows up to five Git-only partners, local or fallback rankings, commit IDs, suggested tests, measured checks and active warnings. Unknown paths or an unavailable store leave the edit unblocked. See the [settings example](examples/claude-code-settings.json).
 - **Before a commit: `repocortex query review`.** It diffs the working tree (or `--git A..B`, or explicit files) and lists co-change partners missing from the change, hidden ones first, plus warnings and a verdict (`OK` / `CHECK` / `REVIEW`, or `UNASSESSED` when there are no known changes). The same check is the MCP tool `review_changes`.
 - **Any time, on demand: 8 MCP tools** over stdio (below).
 
@@ -399,7 +417,7 @@ relate info --database data/relate-repo.rl
 | `src/seed.rs` | Deterministic demo memory: 16 lessons by 4 simulated agents about real relatedb/relate files and symbols, with 4 later corrections (these are illustrative RepoCortex demo notes, not statements by the Relate maintainers) |
 | `src/history.rs` | Git merge-base reviews, declaration and caller checks, isolated historical evaluations |
 | `src/export.rs` | Core-subgraph JSON export for the browser |
-| `tests/integration.rs` | 10 end-to-end tests on temp `.rl` files: real git fixture (Rust + Python + TS), supersession atomicity + rollback, all queries, MCP handler + stdio transport + shared-file lease behaviour, 4-thread swarm, export/compaction, review + backtest + the Claude Code hook binary |
+| `tests/integration.rs` | 13 end-to-end tests on temp `.rl` files: real git fixture (Rust + Python + TS), supersession atomicity + rollback, all queries, MCP handler + stdio transport + shared-file lease behaviour, 4-thread swarm, export/compaction, review + backtest + the Claude Code hook binary |
 | `web/` | TypeScript, Vite, Lucide, Geist, Relate WASM and a second WASM module compiled from the Rust ranker |
 
 </details>

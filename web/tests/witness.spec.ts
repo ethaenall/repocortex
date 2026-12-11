@@ -13,7 +13,7 @@ for (const width of [320, 390, 1440]) {
         if (req.url().includes("/fix-")) fixRequests.push(req.url());
       });
       await page.setViewportSize({ width, height: 900 });
-      await page.goto("./");
+      await page.goto("./#witness");
       await expect(page.locator("#showSuite")).toContainText("95 passed");
       await expect(page.locator("#typed")).toHaveValue("6F");
       await expect(page.locator("#versions .delta")).toContainText('"6f"');

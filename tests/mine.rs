@@ -244,3 +244,44 @@ fn churn_bursts_follow_the_window() {
     let none = run(&fx, &mine::MineOptions { dry_run: true, ..Default::default() });
     assert_eq!(none["by_kind"].get("churn"), None, "default thresholds: 6 commits in 48 h");
 }
+
+#[test]
+fn init_mines_once_then_retains_the_same_history() {
+    let fx = fixture();
+    let init = || {
+        let out = Command::new(env!("CARGO_BIN_EXE_repocortex"))
+            .current_dir(&fx.repo)
+            .args(["init", ".", "--no-config", "--db", &fx.store])
+            .output().unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        let mut c = db::open_read_only(&fx.store).unwrap().connect().unwrap();
+        rows(&mut c, "MATCH (l:Lesson)-[:FROM]->(e:Episode) RETURN l.id AS id,e.id AS ep,l.source AS src,l.commits AS shas,l.closedAt AS closed ORDER BY id")
+    };
+    let first = init();
+    assert!(first.iter().any(|row| row["src"] == "git-mined" && row["shas"].as_array().unwrap().len()>=2));
+    assert_eq!(first,init());
+    assert!(!fx.repo.join(".mcp.json").exists());
+}
+
+#[test]
+fn project_commands_share_the_same_bundle_even_before_the_first_commit() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    git(root, None, &["init", "-q", "-b", "main"]);
+    write(root, "sample.rs", "pub fn first() {}");
+    let run = |args: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_repocortex"))
+            .current_dir(root)
+            .args(args).output().unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    };
+    run(&["init", "--no-config"]);
+    assert!(root.join(".repocortex/cortex.rl").is_file());
+    write(root, ".gitignore", ".repocortex/\n");
+    commit(root, "2026-11-01T09:00:00Z", "first commit");
+    run(&["index", "."]);
+    run(&["mine", "--repo", "."]);
+    let mut c = db::open_read_only(root.join(".repocortex/cortex.rl").to_str().unwrap()).unwrap().connect().unwrap();
+    assert_eq!(db::scalar_i64(&mut c,"MATCH (c:Commit) RETURN count(c)").unwrap(),1);
+    assert!(!root.join("data").exists());
+}

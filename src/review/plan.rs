@@ -3,7 +3,7 @@
 use super::*;
 use serde::{Deserialize, Serialize};
 
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, PartialEq)]
 pub struct Snapshot {
     pub paths: Vec<String>,
     pub commits: Vec<(String, Vec<usize>)>,

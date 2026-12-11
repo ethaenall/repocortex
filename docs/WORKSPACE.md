@@ -1,5 +1,11 @@
 # From a diff to a review
 
+## Follow one agent edit
+
+The root opens Change review. **Agent inspector** reads a one-file review from the current graph. **PreToolUse** displays the shared Rust renderer’s text or JSON. **MCP** shows the structured review and the full tool result with an example request ID. **Recall** runs an active-only Relate vector scan. Select an earlier lesson to query the timestamp interval on that same graph. [Follow the native round trip](AGENT.md).
+
+**Replay agent test** shows a recorded two-file omission from PR #1400. The current graph checks both suggestions against the shipped commit. The capture uses the parent graph, so joint commit counts differ from the newer impact map. The browser never executes Cargo or writes to a native store on its own.
+
 ## Follow one warning
 
 1. Open Change review with the bundled project. The selected file produces query plans. **Code only** hides the orange overlay on the map, leaving import and call links. The rest of the review, including the exported report, uses all signals.
@@ -13,7 +19,7 @@
 | Layer | Data and computation |
 |---|---|
 | Native Relate | The persisted [store](../data/relate-repo.rl) contains files, symbols, commits, authors, episodes and lessons. [Corpus::load](../src/review.rs) uses Cypher to project the full paths, directed imports, file-level calls and ordered commit membership. |
-| Review | [Engine](../web/src/engine.ts) rebuilds files, commits, MODIFIED and active or superseded lessons in an in-memory Relate database. Parameterized Cypher powers the evidence and memory views. |
+| Review | [Engine](../web/src/engine.ts) rebuilds files, commits, episodes, temporal lesson chains, a filtered vector index and measured test links in an in-memory Relate database. Parameterized Cypher powers the evidence and memory views. |
 | Rust WebAssembly | [The binding](../rank-wasm/src/lib.rs) compiles the same features, frozen trees, local fit, pair evidence, test selection and replay as native. It reads a compact projection with sorted path IDs and undirected file-level calls. No ranking service runs behind the UI. |
 | Graph explorer | A separate Relate instance hydrates the smaller symbol graph, vector index and lesson timeline. Its query editor and quick review operate on that projection. It always displays the bundled repository. |
 | Replay | The export includes an ordered ledger of native model and import ranks. Selecting a trial rebuilds its earlier history and runs inference again. The answer is excluded from the input. A mismatch is surfaced on reveal. The outcomes matrix includes misses, so use a random trial for a blind exercise. |

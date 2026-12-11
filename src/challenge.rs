@@ -361,6 +361,16 @@ pub fn remember(path: &str, suite: &str, report: &Json) -> Result<usize> {
                 "MATCH (l:Lesson {id:$id}), (c:Commit {sha:$sha}) CREATE (l)-[:OBSERVED_AT]->(c)",
                 db::params(vec![("id", db::s(&rec.lesson_id)), ("sha", db::s(head))]),
             )?;
+            // A JUnit name is useful even when the producer omitted the file
+            // attribute. Link a test file only on an exact indexed path.
+            if let Some(id) = witness {
+                let test = &tests[id.as_u64().context("Invalid check")? as usize];
+                let file = test[0].as_str().unwrap_or("").trim_start_matches("./");
+                let name: String = test[3].as_str().unwrap_or("").chars().take(160).collect();
+                db::rows(c, "MATCH (l:Lesson {id:$id}) SET l.checkName=$name WITH l
+                    MATCH (t:File {path:$file}) CREATE (l)-[:DERIVED_FROM]->(t)",
+                    db::params(vec![("id",db::s(&rec.lesson_id)),("name",db::s(name)),("file",db::s(file))]))?;
+            }
             saved += 1;
         }
         Ok(saved)

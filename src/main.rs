@@ -51,12 +51,13 @@ enum Cmd {
     /// Index a repository (AST + imports + calls + git co-change) into a .rl store
     Index {
         repo: PathBuf,
-        #[arg(long, default_value = DEFAULT_DB)]
-        db: String,
-        #[arg(long, default_value_t = 250)]
+        /// Defaults to .repocortex/cortex.rl inside the indexed repository
+        #[arg(long)]
+        db: Option<String>,
+        #[arg(long, default_value_t = 500)]
         max_commits: usize,
     },
-    /// One command for your own repo: index it, then wire the MCP server and
+    /// Index a repo, mine Git lessons, then wire the MCP server and
     /// the pre-edit hook into Claude Code (.mcp.json, .claude/settings.json)
     Init {
         #[arg(default_value = ".")]
@@ -66,7 +67,7 @@ enum Cmd {
         db: String,
         #[arg(long, default_value_t = 500)]
         max_commits: usize,
-        /// Index only; do not touch .mcp.json or .claude/settings.json
+        /// Index and mine only. Do not touch .mcp.json or .claude/settings.json
         #[arg(long)]
         no_config: bool,
         /// Skip the Claude Code edit hook
@@ -84,8 +85,8 @@ enum Cmd {
         /// The indexed repository (a git clone)
         #[arg(long)]
         repo: PathBuf,
-        #[arg(long, default_value = DEFAULT_DB)]
-        db: String,
+        #[arg(long)]
+        db: Option<String>,
         /// Print what would be written, write nothing
         #[arg(long)]
         dry_run: bool,
@@ -193,6 +194,12 @@ enum Cmd {
         #[arg(long, default_value_t = 500)]
         max_commits: usize,
     },
+    /// Apply reviewer corrections from a browser snapshot to its matching store
+    ApplyNotes {
+        review: PathBuf,
+        #[arg(long)]
+        db: String,
+    },
     /// Export the architectural core subgraph for the WASM explorer
     ExportWeb {
         #[arg(long, default_value_t = default_db())]
@@ -205,7 +212,7 @@ enum Cmd {
     /// Print the 256-dim embedding of TEXT (parity checks for the browser port)
     Embed { text: String },
     /// Claude Code PreToolUse hook: reads the hook JSON on stdin and, before an
-    /// Edit/Write, injects blast radius, hidden traps and agent warnings as context
+    /// Edit/Write, injects rankings, evidence, test suggestions and active lessons
     Hook {
         #[arg(long, default_value_t = default_db())]
         db: String,
@@ -344,6 +351,7 @@ fn main() -> Result<()> {
     let cli = Cli::parse();
     match cli.cmd {
         Cmd::Index { repo, db: path, max_commits } => {
+            let path = path.unwrap_or_else(|| repo.join(".repocortex/cortex.rl").to_string_lossy().into_owned());
             let s = indexer::index_repo(&repo, &path, &indexer::IndexOptions { max_commits, fresh: true })?;
             eprintln!(
                 "[index] wrote {} nodes / {} edges to {} ({:.2} MB) in {} ms",
@@ -365,6 +373,8 @@ fn main() -> Result<()> {
             print(&out);
         }
         Cmd::Mine { repo, db: path, dry_run, max_commits } => {
+            let path = path.unwrap_or_else(|| repo.join(".repocortex/cortex.rl").to_string_lossy().into_owned());
+            anyhow::ensure!(std::path::Path::new(&path).exists(), "Run repocortex init first or specify an indexed --db path");
             let opts = mine::MineOptions { dry_run, max_commits, ..Default::default() };
             let database = if dry_run { db::open_read_only(&path)? } else { db::open(&path)? };
             let mut c = database.connect()?;
@@ -488,6 +498,17 @@ fn main() -> Result<()> {
             eprintln!("Open {} from the repository menu. Keep private snapshots local.", out.display());
             print(&json!({"exported":v["meta"]["exported"],"changed":changed,"skipped":skipped}));
         }
+        Cmd::ApplyNotes { review, db: path } => {
+            anyhow::ensure!(std::path::Path::new(&path).is_file(), "Expected an existing .rl bundle");
+            let database = db::open(&path)?;
+            let mut conn = database.connect()?;
+            let result = repocortex::notes::apply(&mut conn, &review)?;
+            drop(conn);
+            database.checkpoint()?;
+            drop(database);
+            db::compact(&path)?;
+            print(&result);
+        }
         Cmd::ExportWeb { db: path, out, max_files } => {
             let database = db::open_read_only(&path)?;
             let mut c = database.connect()?;
@@ -564,7 +585,17 @@ fn hook(path: &str) -> Result<Option<String>> {
     io::stdin().read_to_string(&mut input)?;
     let ev: Json = serde_json::from_str(&input)?;
     let Some(file) = ev["tool_input"]["file_path"].as_str().or(ev["tool_input"]["path"].as_str()) else { return Ok(None) };
-    let database = db::open_read_only(path)?;
+    // An immediately preceding MCP write can still hold the short writer
+    // lease. Stay inside the 10s hook timeout and fail open on an unavailable DB.
+    let start = std::time::Instant::now();
+    let database = loop {
+        match db::open_read_only(path) {
+            Ok(db) => break db,
+            Err(e) if start.elapsed().as_millis() < 2800 && format!("{e:#}").to_lowercase().contains("lock") =>
+                std::thread::sleep(std::time::Duration::from_millis(120)),
+            Err(e) => return Err(e),
+        }
+    };
     let mut c = database.connect()?;
     // Map the absolute path the agent uses to a stored repo-relative path: the
     // longest stored path that is a suffix of it.
@@ -579,38 +610,8 @@ fn hook(path: &str) -> Result<Option<String>> {
         }
     }
     let Some(target) = target else { return Ok(None) };
-    let br = queries::blast_radius(&mut c, &target, 2)?;
-    let own = db::rows(
-        &mut c,
-        "MATCH (l:Lesson)-[:APPLIES_TO]->(f:File {path: $p}) WHERE l.closedAt IS NULL RETURN l.severity AS severity, l.slot AS slot, l.summary AS summary",
-        db::params(vec![("p", db::s(target.as_str()))]),
-    )?;
-    let traps: Vec<&Json> = br["hidden_traps"].as_array().into_iter().flatten().take(4).collect();
-    let warnings: Vec<&Json> = br["warnings"].as_array().into_iter().flatten().take(4).collect();
-    let impacted = br["impacted_files"].as_i64().unwrap_or(0);
-    if own.is_empty() && traps.is_empty() && warnings.is_empty() && impacted < 10 {
-        return Ok(None);
-    }
-    let mut ctx = format!("RepoCortex context for {target}: {impacted} files depend on it or change with it.");
-    let top: Vec<&str> = br["impact"].as_array().into_iter().flatten().take(5).filter_map(|r| r["file"].as_str()).collect();
-    if !top.is_empty() {
-        ctx += &format!("\nMost affected: {}.", top.join(", "));
-    }
-    for l in &own {
-        ctx += &format!("\nAgent lesson on this file ({}, {}): {}", l["severity"].as_str().unwrap_or(""), l["slot"].as_str().unwrap_or(""), l["summary"].as_str().unwrap_or(""));
-    }
-    if !traps.is_empty() {
-        ctx += "\nFiles with no import or call link to it that git shows changing together with it (check whether they need the same change):";
-        for t in &traps {
-            ctx += &format!("\n- {} ({})", t["file"].as_str().unwrap_or(""), t["via"].as_array().and_then(|v| v.last()).and_then(Json::as_str).unwrap_or(""));
-        }
-    }
-    for w in warnings.iter().filter(|w| w["file"].as_str() != Some(target.as_str())) {
-        ctx += &format!("\nAgent lesson on impacted file {} ({}): {}", w["file"].as_str().unwrap_or(""), w["severity"].as_str().unwrap_or(""), w["summary"].as_str().unwrap_or(""));
-    }
-    Ok(Some(serde_json::to_string(&json!({
-        "hookSpecificOutput": {"hookEventName": "PreToolUse", "additionalContext": ctx}
-    }))?))
+    let review = review::review(&mut c, &[target])?;
+    Ok(review::agent::hook(&review).map(|v|v.to_string()))
 }
 
 fn init(repo: &std::path::Path, rel: &str, max_commits: usize, no_config: bool, no_hook: bool) -> Result<()> {
@@ -624,12 +625,13 @@ fn init(repo: &std::path::Path, rel: &str, max_commits: usize, no_config: bool, 
     let store_s = store.to_string_lossy().to_string();
     print!("{}", render::title(&sty, "Indexing", &repo.display().to_string()));
     let t = std::time::Instant::now();
-    let s = indexer::index_repo(&repo, &store_s, &indexer::IndexOptions { max_commits, fresh: true })?;
+    let s = indexer::initialize(&repo, &store_s, max_commits)?;
     println!(
         "  {} files · {} symbols · {} imports · {} calls · {} commits · {} co-change pairs",
         sty.bold(&s.files.to_string()), sty.bold(&s.symbols.to_string()), sty.bold(&s.imports.to_string()),
         sty.bold(&s.calls.to_string()), sty.bold(&s.commits.to_string()), sty.bold(&s.co_changed.to_string())
     );
+    println!("  {} lessons retained · {} new lessons mined from Git", s.restored_lessons, s.mined_lessons);
     println!(
         "  {}",
         sty.dim(&format!("→ {} ({:.1} MB) in {:.1} s", rel, indexer::file_size(&store_s) as f64 / 1_048_576.0, t.elapsed().as_secs_f64()))

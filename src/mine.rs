@@ -935,11 +935,22 @@ pub fn mine(conn: &mut Connection, repo: &Path, opts: &MineOptions) -> Result<Js
     .into_iter()
     .filter_map(|r| r["id"].as_str().map(String::from))
     .collect();
+    let mut skipped_older = 0usize;
     let (mut written, mut skipped, mut superseded) = (0usize, 0usize, 0usize);
     if !opts.dry_run {
         for m in &lessons {
             if existing.contains(&m.id) {
                 skipped += 1;
+                continue;
+            }
+            // Widening --max-commits can uncover older events. Never let a
+            // backfill close a newer correction at an earlier timestamp.
+            let newer = db::rows(conn,
+                "MATCH (l:Lesson {slot:$slot})-[:APPLIES_TO]->(:File {path:$file})
+                 WHERE l.closedAt IS NULL AND l.recordedAt > datetime($at) RETURN l.id AS id",
+                params(vec![("slot",s(&m.slot)),("file",s(&m.file)),("at",s(&m.at))]))?;
+            if !newer.is_empty() {
+                skipped_older += 1;
                 continue;
             }
             let input = LessonInput {
@@ -993,6 +1004,7 @@ pub fn mine(conn: &mut Connection, repo: &Path, opts: &MineOptions) -> Result<Js
         "by_kind": counts,
         "written": written,
         "skipped_existing": skipped,
+        "skipped_older": skipped_older,
         "superseded_on_write": superseded,
         "store": {"mined_lessons": mined_total, "mined_closed": closed, "mined_active": mined_total - closed},
         "date_range": [lessons.first().map(|m| m.at.clone()), lessons.last().map(|m| m.at.clone())],

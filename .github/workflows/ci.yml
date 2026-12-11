@@ -15,6 +15,13 @@ jobs:
         run: cd web && npm run test:embed && npm run test:ranker
       - name: Replay failing changes on their parent graphs
         run: cd web && node scripts/omissions.mjs
+      - name: Verify browser and native agent round trip
+        run: |
+          cd web
+          npm ci
+          npm run build
+          npx playwright install --with-deps chromium
+          REPOCORTEX_BIN=../target/release/repocortex npx playwright test tests/agent.spec.ts --grep "match native"
       - name: smoke the committed store
         run: |
           ./target/release/repocortex query stats
