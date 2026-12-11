@@ -1,15 +1,19 @@
-//! Change-set review and an honest backtest of co-change prediction.
+//! Change-set review and an honest backtest of "which file did I forget?".
 //!
 //! `review` answers the question a reviewer (or an agent before it commits)
-//! actually has: *given the files I touched, what did I forget?* It looks for
-//! co-change partners of the change set that are not in it, separates the ones
-//! a static import/call link explains from the hidden ones, and attaches every
-//! active agent warning on the change set or its partners.
+//! actually has: *given the files I touched, what did I forget?* Every file
+//! that git history, the import/call graph or the file's name ties to the
+//! change set is scored by a small learned ranker ([`WEIGHTS`] over
+//! [`FEATURES`]); hidden partners (git says they change together, but no
+//! import or call links them) are flagged, and every active agent warning on
+//! the change set or its suggestions is attached.
 //!
 //! `backtest` measures how often that works on real history, without peeking:
 //! for each of the last N commits it rebuilds co-change statistics from the
-//! commits *before* it, hides one file of the commit, and checks whether the
-//! hidden file comes back in the top-k suggestions from the rest.
+//! commits *before* it, hides one file of the commit, and checks where the
+//! hidden file lands in the ranking built from the rest. The ranker's weights
+//! were fitted (`backtest --fit`) on four older windows and frozen; the newest
+//! window was never used to choose features or weights. See `docs/RANKING.md`.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::time::Instant;
@@ -19,41 +23,561 @@ use relate::Connection;
 use serde_json::{json, Value as Json};
 
 use crate::db::{self, list, params, s};
-use crate::indexer::git::MAX_FILES_PER_COMMIT;
+use crate::indexer::git::{MAX_FILES_PER_COMMIT, MIN_CONFIDENCE, MIN_COUNT};
+
+// ------------------------------------------------------------------ model
+
+/// Names of the ranker's features, in the order of [`WEIGHTS`].
+pub const FEATURES: [&str; NF] = [
+    "cochange",        // Σ over changed files of n(a,b) / max(churn a, churn b)
+    "cochange_2hop",   // ln(1 + Σ P(x|a)·P(b|x)) through partners x with P(x|a) ≥ 0.2
+    "recent_churn",    // ln(1 + Σ 2^(-age/50)) over the candidate's past commits (age in commits)
+    "import_walk",     // Σ over changed files a linked by IMPORTS of 1 / import-degree(a)
+    "import_share",    // share of the changed files linked to it by IMPORTS (either way)
+    "imports_change",  // how many changed files the candidate itself imports (capped at 3)
+    "import_degree",   // ln(1 + import-degree of the candidate): hubs are linked to everything
+    "calls",           // ln(1 + changed files linked to it by a CALLS edge)
+    "name_overlap",    // ln(1 + best IDF-weighted path-token overlap with one changed file)
+    "topic",           // IDF-weighted share of its path tokens that the change set uses
+    "test_pair",       // foo.rs <-> tests/foo.rs, foo_test.go, foo.test.ts, test_foo.py …
+    "dir_proximity",   // exp(-d / 2), d = directory-tree distance to the nearest changed file
+    "same_component",  // share of changed files with the same first two path components
+];
+pub const NF: usize = 13;
+
+/// Frozen weights (raw feature scale), fitted with `repocortex query backtest --fit`
+/// by conditional-logit maximum likelihood on the eligible commits ranked
+/// 61–300 from newest of the shipped Relate store. The newest 60 (the
+/// reported test window) were never used.
+pub const WEIGHTS: [f64; NF] = [0.876, -0.189, 0.96, 2.254, 2.324, 0.424, -0.189, 1.326, 1.562, 1.837, 0.764, 1.097, -2.181];
+
+/// Half-life, in commits, of the `recent_churn` decay.
+pub const HALF_LIFE_COMMITS: f64 = 50.0;
+/// Windows the weights were fitted on: `(skip, n)` in eligible commits from newest.
+pub const FIT_WINDOWS: [usize; 4] = [60, 120, 180, 240];
+const MIN_2HOP: f64 = 0.2;
+
+const STOP: [&str; 14] = ["src", "the", "mod", "lib", "main", "index", "test", "tests", "java", "rs", "py", "ts", "tsx", "go"];
+
+fn dirname(p: &str) -> &str {
+    p.rsplit_once('/').map_or("", |x| x.0)
+}
+
+/// Lower-case path tokens of length ≥ 3, split on `/ . _ -`, minus noise words.
+pub fn path_tokens(p: &str) -> Vec<String> {
+    let mut v: Vec<String> = p
+        .to_lowercase()
+        .split(['/', '.', '_', '-'])
+        .filter(|t| t.chars().count() >= 3 && !STOP.contains(t))
+        .map(String::from)
+        .collect();
+    v.sort();
+    v.dedup();
+    v
+}
+
+/// File stem with test markers removed: `tests/foo_test.rs` → `foo`, `App.test.tsx` → `app`.
+pub fn norm_stem(p: &str) -> String {
+    let base = p.rsplit('/').next().unwrap_or(p);
+    let stem = base.rsplit_once('.').map_or(base, |x| x.0);
+    let mut s = stem.to_lowercase();
+    if let Some(r) = s.strip_prefix("test_") {
+        s = r.to_string();
+    }
+    for suf in ["_test", "_tests", ".test", ".spec", "_spec", "test", "tests", "spec"] {
+        if s.ends_with(suf) && s.len() > suf.len() {
+            s.truncate(s.len() - suf.len());
+            break;
+        }
+    }
+    s.trim_matches(['_', '.', '-']).to_string()
+}
+
+pub fn is_test_path(p: &str) -> bool {
+    let l = p.to_lowercase();
+    let base = l.rsplit('/').next().unwrap_or(&l);
+    l.contains("/tests/") || l.contains("/test/") || l.starts_with("tests/") || l.contains("_test.") || l.contains(".test.") || l.contains(".spec.") || l.contains("/__tests__/") || base.starts_with("test_")
+}
+
+/// Number of directory hops between two directories (`a/b` ↔ `a/c/d` = 3).
+pub fn tree_distance(a: &str, b: &str) -> usize {
+    let pa: Vec<&str> = if a.is_empty() { vec![] } else { a.split('/').collect() };
+    let pb: Vec<&str> = if b.is_empty() { vec![] } else { b.split('/').collect() };
+    part_distance(&pa, &pb)
+}
+
+fn part_distance<T: PartialEq>(a: &[T], b: &[T]) -> usize {
+    let k = a.iter().zip(b).take_while(|(x, y)| x == y).count();
+    a.len() + b.len() - 2 * k
+}
+
+struct Meta {
+    dir: String,
+    /// interned directory components, for tree distances
+    dir_parts: Vec<u32>,
+    dir2: String,
+    comp2: String,
+    toks: Vec<u32>,
+    tok_idf: f64,
+    stem: String,
+    test: bool,
+}
+
+/// Everything the ranker knows that does not depend on time: paths, the
+/// import and call graphs, path tokens and their IDF, plus the commit list
+/// (oldest first) that [`History`] replays.
+pub struct Corpus {
+    pub paths: Vec<String>,
+    pub id: HashMap<String, usize>,
+    /// (sha, sorted file ids), oldest first
+    pub commits: Vec<(String, Vec<usize>)>,
+    imports: Vec<Vec<usize>>,
+    imports_out: HashSet<(usize, usize)>,
+    calls: Vec<Vec<usize>>,
+    meta: Vec<Meta>,
+    idf: Vec<f64>,
+}
+
+impl Corpus {
+    /// `files`: every indexed path; `commits`: (sha, timestamp, paths) in any order;
+    /// `imports`: (importer, imported); `calls`: (caller file, callee file).
+    pub fn new(files: &[String], commits: Vec<(String, String, Vec<String>)>, imports: &[(String, String)], calls: &[(String, String)]) -> Self {
+        let mut paths: Vec<String> = files.to_vec();
+        let mut id: HashMap<String, usize> = HashMap::new();
+        for (i, p) in paths.iter().enumerate() {
+            id.entry(p.clone()).or_insert(i);
+        }
+        let n_indexed = id.len().max(1);
+        let mut intern = |p: &str, paths: &mut Vec<String>| -> usize {
+            if let Some(&i) = id.get(p) {
+                return i;
+            }
+            paths.push(p.to_string());
+            id.insert(p.to_string(), paths.len() - 1);
+            paths.len() - 1
+        };
+        let mut cs = commits;
+        cs.sort_by(|a, b| a.1.cmp(&b.1).then(a.0.cmp(&b.0)));
+        let mut cm = Vec::with_capacity(cs.len());
+        for (sha, _, fs) in cs {
+            let mut v: Vec<usize> = fs.iter().map(|p| intern(p, &mut paths)).collect();
+            v.sort_by(|a, b| paths[*a].cmp(&paths[*b]));
+            v.dedup();
+            cm.push((sha, v));
+        }
+        let mut ed: Vec<(usize, usize)> = Vec::new();
+        let mut imports_out = HashSet::new();
+        for (a, b) in imports {
+            if a == b {
+                continue;
+            }
+            let (x, y) = (intern(a, &mut paths), intern(b, &mut paths));
+            imports_out.insert((x, y));
+            ed.push((x, y));
+        }
+        let mut cl: Vec<(usize, usize)> = Vec::new();
+        for (a, b) in calls {
+            if a != b {
+                cl.push((intern(a, &mut paths), intern(b, &mut paths)));
+            }
+        }
+        let n = paths.len();
+        let adj = |edges: &[(usize, usize)]| {
+            let mut v: Vec<Vec<usize>> = vec![Vec::new(); n];
+            for &(a, b) in edges {
+                v[a].push(b);
+                v[b].push(a);
+            }
+            for x in &mut v {
+                x.sort_unstable();
+                x.dedup();
+            }
+            v
+        };
+        let (imports, calls) = (adj(&ed), adj(&cl));
+        // token IDF over the indexed files
+        let mut tid: HashMap<String, u32> = HashMap::new();
+        let mut df: Vec<usize> = Vec::new();
+        let mut toks: Vec<Vec<u32>> = Vec::with_capacity(n);
+        for (i, p) in paths.iter().enumerate() {
+            let mut t: Vec<u32> = path_tokens(p)
+                .into_iter()
+                .map(|w| {
+                    let next = tid.len() as u32;
+                    let k = *tid.entry(w).or_insert(next);
+                    if k as usize == df.len() {
+                        df.push(0);
+                    }
+                    if i < files.len() {
+                        df[k as usize] += 1;
+                    }
+                    k
+                })
+                .collect();
+            t.sort_unstable();
+            toks.push(t);
+        }
+        let idf: Vec<f64> = df.iter().map(|&d| if d == 0 { 8.0 } else { (n_indexed as f64 / d as f64).ln() }).collect();
+        let mut comp_id: HashMap<&str, u32> = HashMap::new();
+        let dir_parts: Vec<Vec<u32>> = paths
+            .iter()
+            .map(|p| {
+                let d = dirname(p);
+                if d.is_empty() {
+                    return vec![];
+                }
+                d.split('/')
+                    .map(|x| {
+                        let next = comp_id.len() as u32;
+                        *comp_id.entry(x).or_insert(next)
+                    })
+                    .collect()
+            })
+            .collect();
+        let meta = paths
+            .iter()
+            .zip(toks)
+            .zip(dir_parts)
+            .map(|((p, t), dir_parts)| {
+                let dir = dirname(p).to_string();
+                let comp2 = p.split('/').take(2).collect::<Vec<_>>().join("/");
+                Meta {
+                    dir_parts,
+                    dir2: dirname(&dir).to_string(),
+                    dir,
+                    comp2,
+                    tok_idf: t.iter().map(|&k| idf[k as usize]).sum(),
+                    toks: t,
+                    stem: norm_stem(p),
+                    test: is_test_path(p),
+                }
+            })
+            .collect();
+        Corpus { paths, id, commits: cm, imports, imports_out, calls, meta, idf }
+    }
+
+    /// Load files, commits, IMPORTS and file-level CALLS from the store.
+    pub fn load(conn: &mut Connection) -> Result<Self> {
+        let strs = |r: &Json, k: &str| -> String { r[k].as_str().unwrap_or("").to_string() };
+        let files: Vec<String> = db::rows(conn, "MATCH (f:File) RETURN f.path AS p ORDER BY p", Default::default())?.iter().map(|r| strs(r, "p")).collect();
+        let commits = db::rows(
+            conn,
+            "MATCH (c:Commit)-[:MODIFIED]->(f:File) RETURN c.sha AS sha, toString(c.timestamp) AS ts, collect(f.path) AS files",
+            Default::default(),
+        )?
+        .into_iter()
+        .map(|r| {
+            let fs = r["files"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default();
+            (strs(&r, "sha"), strs(&r, "ts"), fs)
+        })
+        .collect();
+        let pairs = |conn: &mut Connection, q: &str| -> Result<Vec<(String, String)>> {
+            Ok(db::rows(conn, q, Default::default())?.iter().map(|r| (strs(r, "a"), strs(r, "b"))).collect())
+        };
+        let imports = pairs(conn, "MATCH (a:File)-[:IMPORTS]->(b:File) WHERE a <> b RETURN a.path AS a, b.path AS b")?;
+        let calls = pairs(conn, "MATCH (a:File)-[:CONTAINS]->(:Symbol)-[:CALLS]->(:Symbol)<-[:CONTAINS]-(b:File) WHERE a <> b RETURN DISTINCT a.path AS a, b.path AS b")?;
+        Ok(Self::new(&files, commits, &imports, &calls))
+    }
+
+    pub fn file(&self, p: &str) -> Option<usize> {
+        self.id.get(p).copied()
+    }
+}
+
+/// Co-change statistics grown one commit at a time, so a backtest only ever
+/// sees the past of the commit it is testing.
+pub struct History {
+    /// commits learned so far (= index of the next commit)
+    pub learned: usize,
+    churn: Vec<u32>,
+    touched: Vec<Vec<u32>>,
+    pairs: Vec<HashMap<usize, u32>>,
+}
+
+impl History {
+    pub fn new(c: &Corpus) -> Self {
+        let n = c.paths.len();
+        History { learned: 0, churn: vec![0; n], touched: vec![Vec::new(); n], pairs: vec![HashMap::new(); n] }
+    }
+    /// Replay every commit of the corpus.
+    pub fn full(c: &Corpus) -> Self {
+        let mut h = Self::new(c);
+        for (_, fs) in &c.commits {
+            h.learn(fs);
+        }
+        h
+    }
+    pub fn learn(&mut self, fs: &[usize]) {
+        for &f in fs {
+            self.churn[f] += 1;
+            self.touched[f].push(self.learned as u32);
+        }
+        if fs.len() <= MAX_FILES_PER_COMMIT {
+            for &a in fs {
+                for &b in fs {
+                    if a != b {
+                        *self.pairs[a].entry(b).or_default() += 1;
+                    }
+                }
+            }
+        }
+        self.learned += 1;
+    }
+    pub fn churn(&self, f: usize) -> u32 {
+        self.churn[f]
+    }
+    pub fn pair(&self, a: usize, b: usize) -> u32 {
+        self.pairs[a].get(&b).copied().unwrap_or(0)
+    }
+}
+
+/// One ranked suggestion with the evidence behind it.
+#[derive(Debug, Clone)]
+pub struct Candidate {
+    pub file: usize,
+    pub x: [f64; NF],
+    pub score: f64,
+    /// Σ conservative co-change confidence with the change set (the v1 signal)
+    pub cochange: f64,
+    /// Σ confidence over pairs that pass the stored-edge rule (count ≥ MIN_COUNT, confidence ≥ MIN_CONFIDENCE)
+    pub cochange_strict: f64,
+    /// most commits shared with any one changed file
+    pub commits: u32,
+    pub with_files: Vec<usize>,
+    pub import_links: usize,
+    pub call_links: usize,
+}
+
+/// Feature vectors for every file plausibly tied to `given` (co-change
+/// partners, 2-hop partners, import/call neighbours, and files with history in
+/// the same or a sibling directory or with the same stem). Unscored.
+pub fn candidates(c: &Corpus, h: &History, given: &[usize]) -> Vec<Candidate> {
+    let gs: HashSet<usize> = given.iter().copied().collect();
+    let ng = given.len().max(1) as f64;
+    let mut at: HashMap<usize, usize> = HashMap::new();
+    let mut out: Vec<Candidate> = Vec::new();
+    let mut slot = |p: usize, out: &mut Vec<Candidate>| -> usize {
+        *at.entry(p).or_insert_with(|| {
+            out.push(Candidate { file: p, x: [0.0; NF], score: 0.0, cochange: 0.0, cochange_strict: 0.0, commits: 0, with_files: vec![], import_links: 0, call_links: 0 });
+            out.len() - 1
+        })
+    };
+    let mut hop2: HashMap<usize, f64> = HashMap::new();
+    for &g in given {
+        let cg = h.churn[g];
+        if cg == 0 {
+            continue;
+        }
+        let mut ps: Vec<(&usize, &u32)> = h.pairs[g].iter().collect();
+        ps.sort_unstable();
+        for (&p, &n) in ps {
+            if gs.contains(&p) {
+                continue;
+            }
+            let k = slot(p, &mut out);
+            let conf = n as f64 / cg.max(h.churn[p]) as f64;
+            let e = &mut out[k];
+            e.cochange += conf;
+            if n >= MIN_COUNT && conf >= MIN_CONFIDENCE {
+                e.cochange_strict += conf;
+            }
+            e.commits = e.commits.max(n);
+            e.with_files.push(g);
+            let pxg = n as f64 / (cg as f64 + 1.0);
+            if pxg >= MIN_2HOP {
+                let cx = h.churn[p] as f64 + 1.0;
+                for (&q, &m) in &h.pairs[p] {
+                    if q != p && !gs.contains(&q) {
+                        *hop2.entry(q).or_default() += pxg * m as f64 / cx;
+                    }
+                }
+            }
+        }
+    }
+    let mut hop2: Vec<(usize, f64)> = hop2.into_iter().collect();
+    hop2.sort_unstable_by_key(|x| x.0);
+    for (q, v) in hop2 {
+        let k = slot(q, &mut out);
+        out[k].x[1] = v.ln_1p();
+    }
+    let mut walk: HashMap<usize, f64> = HashMap::new();
+    for &g in given {
+        let deg = c.imports[g].len() as f64;
+        for &p in &c.imports[g] {
+            if !gs.contains(&p) {
+                let k = slot(p, &mut out);
+                out[k].import_links += 1;
+                *walk.entry(p).or_default() += 1.0 / deg;
+            }
+        }
+        for &p in &c.calls[g] {
+            if !gs.contains(&p) {
+                let k = slot(p, &mut out);
+                out[k].call_links += 1;
+            }
+        }
+    }
+    // files with history near the change set, or sharing a stem with it
+    let dirs: HashSet<&str> = given.iter().map(|&g| c.meta[g].dir.as_str()).collect();
+    let dirs2: HashSet<&str> = given.iter().map(|&g| c.meta[g].dir2.as_str()).collect();
+    let stems: HashSet<&str> = given.iter().map(|&g| c.meta[g].stem.as_str()).collect();
+    for p in 0..c.paths.len() {
+        if h.churn[p] > 0 && !gs.contains(&p) {
+            let m = &c.meta[p];
+            if dirs.contains(m.dir.as_str()) || dirs2.contains(dirname(&m.dir)) || stems.contains(m.stem.as_str()) {
+                slot(p, &mut out);
+            }
+        }
+    }
+
+    let lam = std::f64::consts::LN_2 / HALF_LIFE_COMMITS;
+    let now = h.learned as f64;
+    let mut tf: HashMap<u32, f64> = HashMap::new();
+    for &g in given {
+        for &t in &c.meta[g].toks {
+            *tf.entry(t).or_default() += 1.0;
+        }
+    }
+    for e in &mut out {
+        let p = e.file;
+        let m = &c.meta[p];
+        let x = &mut e.x;
+        x[0] = e.cochange;
+        x[2] = h.touched[p].iter().map(|&j| (-lam * (now - j as f64)).exp()).sum::<f64>().ln_1p();
+        x[3] = walk.get(&p).copied().unwrap_or(0.0);
+        x[4] = e.import_links as f64 / ng;
+        x[5] = given.iter().filter(|&&g| c.imports_out.contains(&(p, g))).count().min(3) as f64;
+        x[6] = (c.imports[p].len() as f64).ln_1p();
+        x[7] = (e.call_links as f64).ln_1p();
+        let mut best = 0.0f64;
+        let mut dmin = usize::MAX;
+        let (mut stem_hit, mut test_pair, mut comp) = (false, false, 0usize);
+        for &g in given {
+            let mg = &c.meta[g];
+            let shared: f64 = intersect(&m.toks, &mg.toks).map(|t| c.idf[t as usize]).sum();
+            best = best.max(shared);
+            dmin = dmin.min(part_distance(&m.dir_parts, &mg.dir_parts));
+            if !m.stem.is_empty() && m.stem == mg.stem {
+                stem_hit = true;
+                test_pair |= m.test != mg.test;
+            }
+            comp += (m.comp2 == mg.comp2) as usize;
+        }
+        x[8] = best.ln_1p();
+        x[9] = if m.tok_idf > 0.0 { m.toks.iter().map(|t| c.idf[*t as usize] * tf.get(t).copied().unwrap_or(0.0)).sum::<f64>() / ng / m.tok_idf } else { 0.0 };
+        x[10] = (stem_hit && test_pair) as u8 as f64;
+        x[11] = if dmin == usize::MAX { 0.0 } else { (-(dmin as f64) / 2.0).exp() };
+        x[12] = comp as f64 / ng;
+    }
+    out
+}
+
+fn intersect<'a>(a: &'a [u32], b: &'a [u32]) -> impl Iterator<Item = u32> + 'a {
+    a.iter().copied().filter(move |t| b.binary_search(t).is_ok())
+}
+
+pub fn dot(w: &[f64; NF], x: &[f64; NF]) -> f64 {
+    w.iter().zip(x).map(|(a, b)| a * b).sum()
+}
+
+/// Score candidates with `w` and sort best first (ties by path).
+pub fn rank_with(c: &Corpus, mut cands: Vec<Candidate>, w: &[f64; NF]) -> Vec<Candidate> {
+    for e in &mut cands {
+        e.score = dot(w, &e.x);
+    }
+    cands.sort_by(|a, b| b.score.total_cmp(&a.score).then_with(|| c.paths[a.file].cmp(&c.paths[b.file])));
+    cands
+}
+
+/// The shipped ranker: candidates of `given` scored with [`WEIGHTS`].
+pub fn rank(c: &Corpus, h: &History, given: &[usize]) -> Vec<Candidate> {
+    rank_with(c, candidates(c, h, given), &WEIGHTS)
+}
+
+/// Softmax over the scores: "if exactly one file was forgotten, how likely is it this one".
+pub fn probabilities(ranked: &[Candidate]) -> Vec<f64> {
+    let m = ranked.iter().map(|e| e.score).fold(f64::NEG_INFINITY, f64::max);
+    let z: Vec<f64> = ranked.iter().map(|e| (e.score - m).exp()).collect();
+    let t: f64 = z.iter().sum();
+    z.into_iter().map(|v| v / t).collect()
+}
+
+/// Human-readable evidence for one suggestion.
+pub fn reasons(e: &Candidate) -> Vec<String> {
+    let n = |k: usize, what: &str| if k > 1 { format!("{what} ×{k}") } else { what.to_string() };
+    let mut r = Vec::new();
+    if e.commits > 0 {
+        r.push(format!("co-changed {}x", e.commits));
+    } else if e.x[1] > 0.0 {
+        r.push("2-hop co-change".into());
+    }
+    if e.import_links > 0 {
+        r.push(n(e.import_links, "imports"));
+    }
+    if e.call_links > 0 {
+        r.push(n(e.call_links, "calls"));
+    }
+    if e.x[10] > 0.0 {
+        r.push("test pair".into());
+    } else if e.x[8] >= 2.0_f64.ln_1p() && e.x[9] >= 0.3 {
+        r.push("similar path".into());
+    }
+    if r.is_empty() && e.x[11] >= 1.0 {
+        r.push("same dir".into());
+    }
+    r
+}
 
 fn paths(v: &[String]) -> relate::Value {
     list(v.iter().map(|p| s(p.as_str())).collect())
 }
 
+// ------------------------------------------------------------------ review
+
 /// Review a change set (repo-relative paths, as stored on `File.path`).
 pub fn review(conn: &mut Connection, files: &[String]) -> Result<Json> {
     let t = Instant::now();
-    let known: Vec<String> = db::rows(conn, "MATCH (f:File) WHERE f.path IN $s RETURN f.path AS p ORDER BY p", params(vec![("s", paths(files))]))?
-        .into_iter()
-        .filter_map(|r| r["p"].as_str().map(String::from))
-        .collect();
+    let corpus = Corpus::load(conn)?;
+    let hist = History::full(&corpus);
+    let mut known: Vec<String> = files.iter().filter(|f| corpus.file(f).is_some()).cloned().collect();
+    known.sort();
+    known.dedup();
     let unknown: Vec<&String> = files.iter().filter(|f| !known.contains(f)).collect();
-    let p = || params(vec![("s", paths(&known))]);
-
-    let partners = db::rows(
-        conn,
-        "MATCH (f:File)-[r:CO_CHANGED_WITH]-(o:File) WHERE f.path IN $s AND NOT o.path IN $s \
-         WITH o, sum(r.confidence) AS score, max(r.count) AS commits, collect(f.path) AS with_files \
-         RETURN o.path AS file, score, commits, with_files, \
-                COUNT { (o)-[:IMPORTS]-(x:File) WHERE x.path IN $s } AS import_links, \
-                COUNT { (o)-[:CONTAINS]->(:Symbol)-[:CALLS]-(:Symbol)<-[:CONTAINS]-(x:File) WHERE x.path IN $s } AS call_links \
-         ORDER BY score DESC, commits DESC, file LIMIT 25",
-        p(),
-    )?;
-    let mut missing = Vec::new();
-    for mut r in partners {
-        let hidden = r["import_links"].as_i64() == Some(0) && r["call_links"].as_i64() == Some(0);
-        r["hidden"] = json!(hidden);
-        r["score"] = json!((r["score"].as_f64().unwrap_or(0.0) * 100.0).round() / 100.0);
-        missing.push(r);
-    }
+    let given: Vec<usize> = known.iter().filter_map(|f| corpus.file(f)).collect();
+    let ranked = if given.is_empty() { Vec::new() } else { rank(&corpus, &hist, &given) };
+    let scored = ranked.len();
+    let prob: HashMap<usize, (usize, f64)> = ranked.iter().zip(probabilities(&ranked)).enumerate().map(|(i, (e, p))| (e.file, (i + 1, p))).collect();
+    let row = |e: &Candidate| -> Json {
+        let (rank, p) = prob[&e.file];
+        let mut with: Vec<&str> = e.with_files.iter().map(|&g| corpus.paths[g].as_str()).collect();
+        with.sort_unstable();
+        json!({
+            "rank": rank,
+            "file": corpus.paths[e.file],
+            "score": (p * 1000.0).round() / 1000.0,
+            "cochange": (e.cochange_strict * 100.0).round() / 100.0,
+            "commits": e.commits,
+            "with_files": with,
+            "import_links": e.import_links,
+            "call_links": e.call_links,
+            "hidden": is_hidden(e),
+            "why": reasons(e),
+        })
+    };
+    // the alarm list is evidence-based and independent of rank: every partner git
+    // ties to the change (stored-edge rule) that no import or call explains
+    let mut hidden_partners: Vec<Json> = ranked.iter().filter(|e| is_hidden(e)).map(row).collect();
+    hidden_partners.sort_by(|a, b| b["cochange"].as_f64().unwrap_or(0.0).total_cmp(&a["cochange"].as_f64().unwrap_or(0.0)));
+    hidden_partners.truncate(REVIEW_LIMIT);
+    let missing: Vec<Json> = review_order(ranked).iter().map(row).collect();
     let mut watch: Vec<String> = known.clone();
-    watch.extend(missing.iter().filter_map(|r| r["file"].as_str().map(String::from)));
+    for r in missing.iter().take(10).chain(&hidden_partners) {
+        if let Some(f) = r["file"].as_str() {
+            if !watch.iter().any(|w| w == f) {
+                watch.push(f.to_string());
+            }
+        }
+    }
     let warnings = db::rows(
         conn,
         "MATCH (l:Lesson)-[:APPLIES_TO]->(f:File) WHERE f.path IN $w AND l.closedAt IS NULL \
@@ -65,13 +589,16 @@ pub fn review(conn: &mut Connection, files: &[String]) -> Result<Json> {
     let dependents = db::rows(
         conn,
         "MATCH (d:File)-[:IMPORTS]->(f:File) WHERE f.path IN $s AND NOT d.path IN $s RETURN count(DISTINCT d) AS n",
-        p(),
+        params(vec![("s", paths(&known))]),
     )?
     .first()
     .and_then(|r| r["n"].as_i64())
     .unwrap_or(0);
-    let hidden = missing.iter().filter(|r| r["hidden"] == json!(true) && r["score"].as_f64().unwrap_or(0.0) >= 0.4).count();
-    let strong = missing.iter().filter(|r| r["score"].as_f64().unwrap_or(0.0) >= 0.5).count();
+    // alarms stay evidence-based (a ranking score is not a calibrated alarm):
+    // REVIEW = a hidden partner with strong co-change, or a critical/high warning
+    let co = |r: &Json| r["cochange"].as_f64().unwrap_or(0.0);
+    let hidden = hidden_partners.iter().filter(|r| co(r) >= 0.4).count();
+    let strong = missing.iter().chain(&hidden_partners).filter(|r| co(r) >= 0.5).count();
     let critical = warnings.iter().filter(|w| matches!(w["severity"].as_str(), Some("critical" | "high"))).count();
     let verdict = if hidden > 0 || critical > 0 {
         "REVIEW"
@@ -86,165 +613,402 @@ pub fn review(conn: &mut Connection, files: &[String]) -> Result<Json> {
         "verdict": verdict,
         "direct_dependents": dependents,
         "likely_missing": missing,
+        "hidden_partners": hidden_partners,
         "hidden_missing": hidden,
+        "candidates_scored": scored,
         "warnings": warnings,
+        "model": "learned ranker over co-change, imports, calls, path names and recency (docs/RANKING.md)",
         "compute_ms": (t.elapsed().as_secs_f64() * 1e5).round() / 100.0,
     }))
 }
 
-/// Leave-one-out backtest of "what did I forget?" over the last `n_test` commits.
-/// Ranking used by the backtest: `CO_WEIGHT * Σ co-change confidence + Σ import links`
-/// over the files still in the commit, with any earlier co-change counted (the
-/// shallow 250-commit history makes `count >= 2` too sparse). Both choices were
-/// picked on the 60 commits *before* the reported window (`--skip 60`), then frozen.
-pub const CO_WEIGHT: f64 = 4.0;
-pub const MIN_PAIR_COUNT: usize = 1;
+// ------------------------------------------------------------------ backtest
 
+/// Commits with 2..=MAX_FILES_PER_COMMIT files can be tested (one file hidden, the rest given).
+fn eligible(fs: &[usize]) -> bool {
+    fs.len() >= 2 && fs.len() <= MAX_FILES_PER_COMMIT
+}
+
+/// Commit indices of each window `(skip, n)`: the n eligible commits after
+/// skipping the newest `skip` eligible ones.
+fn window_commits(c: &Corpus, windows: &[(usize, usize)]) -> Vec<Vec<usize>> {
+    let newest_first: Vec<usize> = (0..c.commits.len()).rev().filter(|&i| eligible(&c.commits[i].1)).collect();
+    windows.iter().map(|&(skip, n)| newest_first.iter().copied().skip(skip).take(n).collect()).collect()
+}
+
+/// Replay history once; before each test commit is learned, call
+/// `visit(window, commit, hidden, given, history)` for every file of it.
+fn replay(c: &Corpus, windows: &[(usize, usize)], mut visit: impl FnMut(usize, usize, usize, &[usize], &History)) {
+    let mut at: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+    for (w, cs) in window_commits(c, windows).into_iter().enumerate() {
+        for i in cs {
+            at.entry(i).or_default().push(w);
+        }
+    }
+    let Some(&last) = at.keys().next_back() else { return };
+    let mut h = History::new(c);
+    for (i, (_, fs)) in c.commits.iter().enumerate().take(last + 1) {
+        if let Some(ws) = at.get(&i) {
+            for &hid in fs {
+                let given: Vec<usize> = fs.iter().copied().filter(|&f| f != hid).collect();
+                for &w in ws {
+                    visit(w, i, hid, &given, &h);
+                }
+            }
+        }
+        h.learn(fs);
+    }
+}
+
+/// 1-based rank of `hidden` in `scored` (best first, ties by path); None if absent.
+fn rank_of(c: &Corpus, scored: &[(usize, f64)], hidden: usize) -> Option<usize> {
+    let &(_, sh) = scored.iter().find(|x| x.0 == hidden)?;
+    let ph = &c.paths[hidden];
+    Some(1 + scored.iter().filter(|&&(f, v)| v > sh || (v == sh && c.paths[f] < *ph)).count())
+}
+
+#[derive(Default, Clone, Copy)]
+pub struct Tally {
+    pub trials: usize,
+    pub top1: usize,
+    pub top5: usize,
+    pub top10: usize,
+    pub topk: usize,
+    pub rr: f64,
+}
+
+impl Tally {
+    pub fn add(&mut self, rank: Option<usize>, k: usize) {
+        self.trials += 1;
+        if let Some(r) = rank {
+            self.top1 += (r <= 1) as usize;
+            self.top5 += (r <= 5) as usize;
+            self.top10 += (r <= 10) as usize;
+            self.topk += (r <= k) as usize;
+            self.rr += 1.0 / r as f64;
+        }
+    }
+    fn pct(&self, n: usize) -> f64 {
+        if self.trials == 0 { 0.0 } else { (1000.0 * n as f64 / self.trials as f64).round() / 10.0 }
+    }
+    pub fn recall_at_k(&self) -> f64 {
+        self.pct(self.topk)
+    }
+    pub fn json(&self) -> Json {
+        let mrr = if self.trials == 0 { 0.0 } else { (1000.0 * self.rr / self.trials as f64).round() / 1000.0 };
+        json!({"top1": self.pct(self.top1), "top5": self.pct(self.top5), "top10": self.pct(self.top10), "mrr": mrr})
+    }
+}
+
+/// Methods compared by the backtest, in display order.
+pub const METHODS: [(&str, &str); 6] = [
+    ("same_directory", "same directory"),
+    ("imports_only", "import graph only"),
+    ("cochange_only", "git co-change only"),
+    ("previous_ranker", "v1: 4·co-change + imports"),
+    ("review_rule", "as shipped in review"),
+    ("repocortex", "RepoCortex learned ranker"),
+];
+const NM: usize = METHODS.len();
+/// How many model suggestions `review` keeps.
+pub const REVIEW_LIMIT: usize = 25;
+
+/// Hidden coupling: git ties them (the stored-edge rule) but no import or call does.
+pub fn is_hidden(e: &Candidate) -> bool {
+    e.import_links == 0 && e.call_links == 0 && e.cochange_strict > 0.0
+}
+
+/// The order `review` shows: the model's top [`REVIEW_LIMIT`], hidden partners
+/// first (a compiler or test will not point at them), each group in model order.
+pub fn review_order(ranked: Vec<Candidate>) -> Vec<Candidate> {
+    let mut top: Vec<Candidate> = ranked.into_iter().take(REVIEW_LIMIT).collect();
+    top.sort_by_key(|e| !is_hidden(e));
+    top
+}
+
+/// Ranks of `hidden` under every method of [`METHODS`], same order.
+fn method_ranks(c: &Corpus, h: &History, hidden: usize, given: &[usize], w: &[f64; NF]) -> [Option<usize>; NM] {
+    let cands = candidates(c, h, given);
+    let gs: HashSet<usize> = given.iter().copied().collect();
+    let pos = |v: Vec<(usize, f64)>| -> Vec<(usize, f64)> { v.into_iter().filter(|x| x.1 > 0.0).collect() };
+    let im: Vec<(usize, f64)> = pos(cands.iter().map(|e| (e.file, e.import_links as f64)).collect());
+    let co: Vec<(usize, f64)> = pos(cands.iter().map(|e| (e.file, e.cochange)).collect());
+    let v1: Vec<(usize, f64)> = pos(cands.iter().map(|e| (e.file, 4.0 * e.cochange + e.import_links as f64)).collect());
+    let ranked = rank_with(c, cands, w);
+    let model: Vec<(usize, f64)> = ranked.iter().map(|e| (e.file, e.score)).collect();
+    let shown = review_order(ranked);
+    let review = shown.iter().position(|e| e.file == hidden).map(|i| i + 1);
+    // naive baseline: other files of the same directories, most-churned first
+    let dirs: HashSet<&str> = given.iter().map(|&g| c.meta[g].dir.as_str()).collect();
+    let dir: Vec<(usize, f64)> = (0..c.paths.len()).filter(|&f| h.churn(f) > 0 && !gs.contains(&f) && dirs.contains(c.meta[f].dir.as_str())).map(|f| (f, h.churn(f) as f64)).collect();
+    [rank_of(c, &dir, hidden), rank_of(c, &im, hidden), rank_of(c, &co, hidden), rank_of(c, &v1, hidden), review, rank_of(c, &model, hidden)]
+}
+
+/// Leave-one-out backtest of "what did I forget?" over the last `n_test`
+/// eligible commits (after skipping the newest `skip`), plus the four
+/// windows of the same size before it.
 pub fn backtest(conn: &mut Connection, n_test: usize, k: usize, skip: usize) -> Result<Json> {
     let t = Instant::now();
-    let mut commits: Vec<(String, String, Vec<String>)> = db::rows(
-        conn,
-        "MATCH (c:Commit)-[:MODIFIED]->(f:File) RETURN c.sha AS sha, toString(c.timestamp) AS ts, collect(f.path) AS files",
-        Default::default(),
-    )?
-    .into_iter()
-    .map(|r| {
-        let mut fs: Vec<String> = r["files"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default();
-        fs.sort();
-        fs.dedup();
-        (r["sha"].as_str().unwrap_or("").to_string(), r["ts"].as_str().unwrap_or("").to_string(), fs)
-    })
-    .collect();
-    commits.sort_by(|a, b| a.1.cmp(&b.1).then(a.0.cmp(&b.0)));
-
-    let mut imports: HashMap<String, HashSet<String>> = HashMap::new();
-    for r in db::rows(conn, "MATCH (a:File)-[:IMPORTS]->(b:File) WHERE a <> b RETURN a.path AS a, b.path AS b", Default::default())? {
-        let (a, b) = (r["a"].as_str().unwrap_or("").to_string(), r["b"].as_str().unwrap_or("").to_string());
-        imports.entry(a.clone()).or_default().insert(b.clone());
-        imports.entry(b).or_default().insert(a);
-    }
-
-    let eligible = |fs: &Vec<String>| fs.len() >= 2 && fs.len() <= MAX_FILES_PER_COMMIT;
-        let test_idx: Vec<usize> = (0..commits.len()).rev().filter(|&i| eligible(&commits[i].2)).skip(skip).take(n_test).collect();
-    let first_test = test_idx.iter().copied().min().unwrap_or(commits.len());
-
-    // co-change statistics, grown commit by commit so each test only sees its past
-    let mut churn: HashMap<String, usize> = HashMap::new();
-    let mut pairs: HashMap<String, HashMap<String, usize>> = HashMap::new();
-    let learn = |fs: &Vec<String>, churn: &mut HashMap<String, usize>, pairs: &mut HashMap<String, HashMap<String, usize>>| {
-        for f in fs {
-            *churn.entry(f.clone()).or_default() += 1;
-        }
-        if fs.len() <= MAX_FILES_PER_COMMIT {
-            for a in fs {
-                for b in fs {
-                    if a != b {
-                        *pairs.entry(a.clone()).or_default().entry(b.clone()).or_default() += 1;
-                    }
-                }
-            }
-        }
-    };
-    for c in &commits[..first_test] {
-        learn(&c.2, &mut churn, &mut pairs);
-    }
-
-    #[derive(Default)]
-    struct Tally { trials: usize, cochange: usize, imports: usize, combined: usize, shipped: usize, same_dir: usize, hidden_catches: usize, invisible_to_imports: usize }
-    let mut tl = Tally::default();
+    let c = Corpus::load(conn)?;
+    let windows: Vec<(usize, usize)> = (0..5).map(|j| (skip + j * n_test, n_test)).collect();
+    // one replay per window, in parallel: each trial records the hidden file's rank under every method
+    type Row = (usize, usize, usize, bool, [Option<usize>; NM]);
+    let per_window: Vec<Vec<Row>> = std::thread::scope(|sc| {
+        let hs: Vec<_> = windows
+            .iter()
+            .map(|&win| {
+                let c = &c;
+                sc.spawn(move || {
+                    let mut rows: Vec<Row> = Vec::new();
+                    replay(c, &[win], |_, i, hid, given, h| {
+                        let linked = given.iter().any(|&g| c.imports[g].binary_search(&hid).is_ok());
+                        rows.push((i, hid, given.len(), linked, method_ranks(c, h, hid, given, &WEIGHTS)));
+                    });
+                    rows
+                })
+            })
+            .collect();
+        hs.into_iter().map(|h| h.join().unwrap_or_default()).collect()
+    });
+    let mut tallies = vec![[Tally::default(); NM]; windows.len()];
+    let mut commits_seen: Vec<HashSet<usize>> = vec![HashSet::new(); windows.len()];
+    let (mut invisible, mut caught) = (0usize, 0usize);
     let mut examples: Vec<Json> = Vec::new();
-    let mut tests_sorted = test_idx.clone();
-    tests_sorted.sort();
-    let mut next = first_test;
-    for &i in &tests_sorted {
-        while next < i {
-            learn(&commits[next].2, &mut churn, &mut pairs);
-            next += 1;
-        }
-        let fs = &commits[i].2;
-        for h in fs {
-            let given: Vec<&String> = fs.iter().filter(|f| *f != h).collect();
-            let mut co: BTreeMap<&str, f64> = BTreeMap::new();
-            // the stricter rule the stored CO_CHANGED_WITH edges (and so `review`) use
-            let mut co_strict: BTreeMap<&str, f64> = BTreeMap::new();
-            let mut dir: BTreeMap<&str, f64> = BTreeMap::new();
-            let mut im: BTreeMap<&str, f64> = BTreeMap::new();
-            for g in &given {
-                if let Some(ps) = pairs.get(*g) {
-                    for (p, &n) in ps {
-                        if n >= MIN_PAIR_COUNT && !given.contains(&p) {
-                            let conf = n as f64 / churn[*g].max(churn[p]) as f64;
-                            *co.entry(p.as_str()).or_default() += conf;
-                            if n as u32 >= crate::indexer::git::MIN_COUNT && conf >= crate::indexer::git::MIN_CONFIDENCE {
-                                *co_strict.entry(p.as_str()).or_default() += conf;
-                            }
-                        }
-                    }
-                }
-                if let Some(ns) = imports.get(*g) {
-                    for p in ns {
-                        if !given.contains(&p) {
-                            *im.entry(p.as_str()).or_default() += 1.0;
-                        }
-                    }
-                }
+    for (w, rows) in per_window.iter().enumerate() {
+        for &(i, hid, n_given, linked, ranks) in rows {
+            for (m, r) in ranks.iter().enumerate() {
+                tallies[w][m].add(*r, k);
             }
-            let top = |m: &BTreeMap<&str, f64>| -> Vec<String> {
-                let mut v: Vec<(&str, f64)> = m.iter().map(|(a, b)| (*a, *b)).collect();
-                v.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap().then(a.0.cmp(b.0)));
-                v.into_iter().take(k).map(|x| x.0.to_string()).collect()
-            };
-            let mut comb: BTreeMap<&str, f64> = co.iter().map(|(a, b)| (*a, CO_WEIGHT * b)).collect();
-            for (p, n) in &im {
-                *comb.entry(p).or_default() += n;
-            }
-            let mut strict: BTreeMap<&str, f64> = co_strict.iter().map(|(a, b)| (*a, CO_WEIGHT * b)).collect();
-            for (p, n) in &im {
-                *strict.entry(p).or_default() += n;
-            }
-            // naive baseline: other files of the same directories, most-churned first
-            let dirs: HashSet<&str> = given.iter().map(|g| g.rsplit_once('/').map_or("", |x| x.0)).collect();
-            for (f, c) in &churn {
-                if !given.contains(&f) && dirs.contains(f.rsplit_once('/').map_or("", |x| x.0)) {
-                    dir.insert(f.as_str(), *c as f64);
-                }
-            }
-            let linked = given.iter().any(|g| imports.get(*g).is_some_and(|n| n.contains(h)));
-            let (hc, hi, hb) = (top(&co).contains(h), top(&im).contains(h), top(&comb).contains(h));
-            tl.trials += 1;
-            tl.cochange += hc as usize;
-            tl.imports += hi as usize;
-            tl.combined += hb as usize;
-            tl.shipped += top(&strict).contains(h) as usize;
-            tl.same_dir += top(&dir).contains(h) as usize;
-            if !linked {
-                tl.invisible_to_imports += 1;
-                if hb {
-                    tl.hidden_catches += 1;
-                    if examples.len() < 6 && !h.contains("test") {
-                        examples.push(json!({"commit": &commits[i].0[..10.min(commits[i].0.len())], "forgot": h, "given": given.len()}));
+            commits_seen[w].insert(i);
+            if w == 0 && !linked {
+                invisible += 1;
+                if ranks[5].is_some_and(|r| r <= k) {
+                    caught += 1;
+                    let p = &c.paths[hid];
+                    if examples.len() < 6 && !p.contains("test") {
+                        let sha = &c.commits[i].0;
+                        examples.push(json!({"commit": &sha[..10.min(sha.len())], "forgot": p, "given": n_given, "rank": ranks[5]}));
                     }
                 }
             }
         }
     }
-    let pct = |n: usize| if tl.trials == 0 { 0.0 } else { (1000.0 * n as f64 / tl.trials as f64).round() / 10.0 };
+    let main = &tallies[0];
+    let fit_lo = FIT_WINDOWS[0];
+    let fit_hi = FIT_WINDOWS[FIT_WINDOWS.len() - 1] + 60;
+    let per_method = |ts: &[Tally; NM]| -> Json {
+        let mut m = serde_json::Map::new();
+        for (j, (key, _)) in METHODS.iter().enumerate() {
+            m.insert(key.to_string(), ts[j].json());
+        }
+        Json::Object(m)
+    };
+    let win_json: Vec<Json> = windows
+        .iter()
+        .zip(&tallies)
+        .zip(&commits_seen)
+        .filter(|((_, ts), _)| ts[0].trials > 0)
+        .map(|((&(s, n), ts), cs)| {
+            let role = if s < fit_hi && s + n > fit_lo { "fit" } else { "held-out" };
+            json!({"skip": s, "commits": cs.len(), "trials": ts[0].trials, "role": role, "metrics": per_method(ts)})
+        })
+        .collect();
     Ok(json!({
-        "test_commits": tests_sorted.len(),
-        "trials": tl.trials,
+        "test_commits": commits_seen[0].len(),
+        "trials": main[0].trials,
         "k": k,
         "recall_at_k": {
-            "imports_only": pct(tl.imports),
-            "cochange_only": pct(tl.cochange),
-            "repocortex": pct(tl.combined),
-            "review_rule": pct(tl.shipped),
-            "same_directory": pct(tl.same_dir),
+            "same_directory": main[0].recall_at_k(),
+            "imports_only": main[1].recall_at_k(),
+            "cochange_only": main[2].recall_at_k(),
+            "previous_ranker": main[3].recall_at_k(),
+            "review_rule": main[4].recall_at_k(),
+            "repocortex": main[5].recall_at_k(),
         },
-        "invisible_to_imports": tl.invisible_to_imports,
-        "caught_although_invisible": tl.hidden_catches,
+        "metrics": per_method(main),
+        "windows": win_json,
+        "invisible_to_imports": invisible,
+        "caught_although_invisible": caught,
         "examples": examples,
         "skipped_newest": skip,
-        "method": "hide one file of each test commit, rank suggestions from the rest; co-change stats rebuilt only from earlier commits (commits > 40 files ignored); weights frozen on the preceding window; import graph from the current index",
+        "model": {"features": FEATURES, "weights": WEIGHTS, "fit_windows": FIT_WINDOWS.iter().map(|s| json!({"skip": s, "commits": 60})).collect::<Vec<_>>()},
+        "method": "hide one file of each test commit, rank suggestions from the rest; co-change stats rebuilt only from earlier commits (commits > 40 files ignored); ranker weights fitted on eligible commits 61-300 from newest and frozen; import/call graph and path vocabulary from the current index",
+        "compute_ms": (t.elapsed().as_secs_f64() * 1e5).round() / 100.0,
+    }))
+}
+
+// ------------------------------------------------------------------ fitting
+
+/// Deterministic negative sampling cap per trial when fitting (uniform
+/// sampling of alternatives keeps conditional-logit estimates consistent).
+const FIT_NEGATIVES: usize = 200;
+
+struct FitTrial {
+    window: usize,
+    /// row 0 = the hidden file, the rest = sampled other candidates
+    x: Vec<[f64; NF]>,
+}
+
+/// Maximise the conditional-logit likelihood Σ log softmax(x·w)[hidden] − ½·l2·|w|²
+/// (in standardised feature space) by damped Newton steps. Returns raw-scale weights.
+pub fn fit_conditional_logit(trials: &[Vec<[f64; NF]>], l2: f64) -> [f64; NF] {
+    let rows = trials.iter().map(Vec::len).sum::<usize>().max(1) as f64;
+    let mut mu = [0.0; NF];
+    let mut sd = [0.0; NF];
+    for x in trials.iter().flatten() {
+        for j in 0..NF {
+            mu[j] += x[j] / rows;
+        }
+    }
+    for x in trials.iter().flatten() {
+        for j in 0..NF {
+            sd[j] += (x[j] - mu[j]).powi(2) / rows;
+        }
+    }
+    for v in &mut sd {
+        *v = v.sqrt() + 1e-9;
+    }
+    let z: Vec<Vec<[f64; NF]>> = trials
+        .iter()
+        .map(|t| t.iter().map(|x| std::array::from_fn(|j| (x[j] - mu[j]) / sd[j])).collect())
+        .collect();
+    let n = z.len().max(1) as f64;
+    let eval = |w: &[f64; NF], deriv: bool| -> (f64, [f64; NF], [[f64; NF]; NF]) {
+        let (mut ll, mut g, mut hm) = (0.0, [0.0; NF], [[0.0; NF]; NF]);
+        for t in &z {
+            let s: Vec<f64> = t.iter().map(|x| dot(w, x)).collect();
+            let m = s.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+            let e: Vec<f64> = s.iter().map(|v| (v - m).exp()).collect();
+            let tot: f64 = e.iter().sum();
+            ll += (e[0] / tot).max(1e-300).ln();
+            if !deriv {
+                continue;
+            }
+            let mut mean = [0.0; NF];
+            for (x, ei) in t.iter().zip(&e) {
+                let p = ei / tot;
+                for a in 0..NF {
+                    mean[a] += p * x[a];
+                    for b in 0..NF {
+                        hm[a][b] -= p * x[a] * x[b];
+                    }
+                }
+            }
+            for a in 0..NF {
+                g[a] += t[0][a] - mean[a];
+                for b in 0..NF {
+                    hm[a][b] += mean[a] * mean[b];
+                }
+            }
+        }
+        let reg: f64 = w.iter().map(|v| v * v).sum();
+        let mut gg = [0.0; NF];
+        for a in 0..NF {
+            gg[a] = g[a] / n - l2 * w[a];
+            for (b, v) in hm[a].iter_mut().enumerate() {
+                *v = *v / n - if a == b { l2 } else { 0.0 };
+            }
+        }
+        (ll / n - 0.5 * l2 * reg, gg, hm)
+    };
+    let mut w = [0.0; NF];
+    let (mut f, mut g, mut hm) = eval(&w, true);
+    for _ in 0..30 {
+        let step = solve(hm, g.map(|v| -v));
+        let mut t = 1.0;
+        let mut next = w;
+        loop {
+            for j in 0..NF {
+                next[j] = w[j] + t * step[j];
+            }
+            let (f2, _, _) = eval(&next, false);
+            if f2 >= f - 1e-12 || t < 1e-4 {
+                break;
+            }
+            t /= 2.0;
+        }
+        let (f2, g2, h2) = eval(&next, true);
+        let done = (f2 - f).abs() < 1e-9;
+        (w, f, g, hm) = (next, f2, g2, h2);
+        if done {
+            break;
+        }
+    }
+    std::array::from_fn(|j| w[j] / sd[j])
+}
+
+/// Solve `a · x = b` by Gaussian elimination with partial pivoting.
+fn solve(mut a: [[f64; NF]; NF], mut b: [f64; NF]) -> [f64; NF] {
+    for col in 0..NF {
+        let piv = (col..NF).max_by(|&i, &j| a[i][col].abs().total_cmp(&a[j][col].abs())).unwrap_or(col);
+        a.swap(col, piv);
+        b.swap(col, piv);
+        let d = a[col][col];
+        if d.abs() < 1e-15 {
+            continue;
+        }
+        let pivot_row = a[col];
+        for r in col + 1..NF {
+            let f = a[r][col] / d;
+            for (v, p) in a[r][col..].iter_mut().zip(&pivot_row[col..]) {
+                *v -= f * p;
+            }
+            b[r] -= f * b[col];
+        }
+    }
+    let mut x = [0.0; NF];
+    for r in (0..NF).rev() {
+        let s: f64 = (r + 1..NF).map(|c| a[r][c] * x[c]).sum();
+        x[r] = if a[r][r].abs() < 1e-15 { 0.0 } else { (b[r] - s) / a[r][r] };
+    }
+    x
+}
+
+/// Refit [`WEIGHTS`] on the fit windows (never the newest `skip` commits), with
+/// leave-one-window-out scores so the choice can be judged without the test window.
+pub fn fit(conn: &mut Connection, n: usize, l2: f64) -> Result<Json> {
+    let t = Instant::now();
+    let c = Corpus::load(conn)?;
+    let windows: Vec<(usize, usize)> = FIT_WINDOWS.iter().map(|&s| (s, n)).collect();
+    let mut data: Vec<FitTrial> = Vec::new();
+    let mut seed: u64 = 0x9E37_79B9_7F4A_7C15;
+    replay(&c, &windows, |w, _, hid, given, h| {
+        let cands = candidates(&c, h, given);
+        let Some(pos) = cands.iter().position(|e| e.file == hid) else { return };
+        let mut x = vec![cands[pos].x];
+        let mut rest: Vec<usize> = (0..cands.len()).filter(|&j| j != pos).collect();
+        // deterministic partial Fisher-Yates
+        let take = rest.len().min(FIT_NEGATIVES);
+        for j in 0..take {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            let r = j + (seed % (rest.len() - j) as u64) as usize;
+            rest.swap(j, r);
+            x.push(cands[rest[j]].x);
+        }
+        data.push(FitTrial { window: w, x });
+    });
+    let pick = |keep: &dyn Fn(usize) -> bool| -> Vec<Vec<[f64; NF]>> { data.iter().filter(|d| keep(d.window)).map(|d| d.x.clone()).collect() };
+    let all = fit_conditional_logit(&pick(&|_| true), l2);
+    let folds: Vec<[f64; NF]> = (0..windows.len()).map(|hold| fit_conditional_logit(&pick(&|w| w != hold), l2)).collect();
+    // score: in-sample (all) and out-of-fold (fold weights on their held-out window)
+    let mut ins = vec![Tally::default(); windows.len()];
+    let mut oof = vec![Tally::default(); windows.len()];
+    replay(&c, &windows, |w, _, hid, given, h| {
+        let cands = candidates(&c, h, given);
+        for (ws, tl) in [(&all, &mut ins[w]), (&folds[w], &mut oof[w])] {
+            let sc: Vec<(usize, f64)> = cands.iter().map(|e| (e.file, dot(ws, &e.x))).collect();
+            tl.add(rank_of(&c, &sc, hid), 5);
+        }
+    });
+    let r3 = |v: f64| (v * 1000.0).round() / 1000.0;
+    Ok(json!({
+        "fitted_weights": FEATURES.iter().zip(all).map(|(f, w)| json!({"feature": f, "weight": r3(w)})).collect::<Vec<_>>(),
+        "weights_array": all.map(r3),
+        "windows": windows.iter().enumerate().map(|(j, &(s, n))| json!({"skip": s, "commits": n, "trials": ins[j].trials, "in_sample": ins[j].json(), "leave_one_window_out": oof[j].json()})).collect::<Vec<_>>(),
+        "l2": l2,
+        "negatives_per_trial": FIT_NEGATIVES,
         "compute_ms": (t.elapsed().as_secs_f64() * 1e5).round() / 100.0,
     }))
 }

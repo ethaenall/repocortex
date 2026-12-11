@@ -175,6 +175,40 @@ fn footer(s: &Style, v: &Json) -> String {
     }
 }
 
+/// One line of provenance for a lesson row: `source`, and for git-mined
+/// lessons the commits (short sha + date) and authors they rest on.
+pub fn provenance(r: &Json) -> Option<String> {
+    let source = r["source"].as_str()?;
+    let shas: Vec<String> = r["commits"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .zip(r["commit_dates"].as_array().into_iter().flatten().map(Some).chain(std::iter::repeat(None)))
+        .map(|(c, d)| {
+            let c = c.as_str().unwrap_or("");
+            let c = &c[..c.len().min(8)];
+            match d.and_then(Json::as_str) {
+                Some(d) => format!("{c} ({})", &d[..d.len().min(10)]),
+                None => c.to_string(),
+            }
+        })
+        .collect();
+    if shas.is_empty() {
+        return (source != "agent").then(|| format!("source: {source}"));
+    }
+    let shown: Vec<&String> = shas.iter().take(4).collect();
+    let more = if shas.len() > 4 { format!(" +{} more", shas.len() - 4) } else { String::new() };
+    let mut authors: Vec<&str> = r["authors"].as_array().into_iter().flatten().filter_map(Json::as_str).collect();
+    authors.sort();
+    authors.dedup();
+    let kind = r["kind"].as_str().map(|k| format!(" {k}")).unwrap_or_default();
+    Some(format!(
+        "⛏ {source}{kind}: {}{more}{}",
+        shown.iter().map(|x| x.as_str()).collect::<Vec<_>>().join(" → "),
+        if authors.is_empty() { String::new() } else { format!(" · {}", authors.join(", ")) }
+    ))
+}
+
 pub fn render(kind: &str, v: &Json) -> String {
     let s = Style::detect();
     let mut o = String::new();
@@ -250,6 +284,9 @@ pub fn render(kind: &str, v: &Json) -> String {
                     s.dim(&format!("{} · by {}{}", st(&r["file"]), st(&r["agent"]), hops))
                 );
                 o += &wrap(&st(&r["summary"]), 92, "    ");
+                if let Some(p) = provenance(r) {
+                    o += &format!("    {}\n", s.dim(&p));
+                }
                 o.push('\n');
             }
         }
@@ -285,72 +322,16 @@ pub fn render(kind: &str, v: &Json) -> String {
                     o += &format!("  {}{}\n", if i > 0 { "  └ " } else { "  " }, mark);
                     o += &wrap(&st(&x["summary"]), 88, "        ");
                     o += &format!("        {}\n", s.dim(&span));
+                    if let Some(p) = provenance(x) {
+                        o += &format!("        {}\n", s.dim(&p));
+                    }
                 }
                 o.push('\n');
             }
         }
-        "review" => {
-            let verdict = st(&v["verdict"]);
-            let badge = match verdict.as_str() {
-                "OK" => s.green(&s.bold(" ✔ OK ")),
-                "CHECK" => s.yellow(&s.bold(" ● CHECK ")),
-                _ => s.red(&s.bold(" ⚠ REVIEW ")),
-            };
-            o += &format!("{} {}  {} files changed · {} direct dependents\n", s.bold("🧾 Change review"), badge, v["files"].as_array().map_or(0, |a| a.len()), st(&v["direct_dependents"]));
-            for f in v["files"].as_array().into_iter().flatten() {
-                o += &format!("    {} {}\n", s.dim("changed"), st(f));
-            }
-            if let Some(u) = v["unknown_files"].as_array().filter(|a| !a.is_empty()) {
-                o += &s.dim(&format!("    ({} file(s) not in the index: {})\n", u.len(), trunc(&st(&Json::Array(u.clone())), 80)));
-            }
-            let all: Vec<&Json> = v["likely_missing"].as_array().into_iter().flatten().filter(|r| r["score"].as_f64().unwrap_or(0.0) >= 0.25).collect();
-            let hidden: Vec<&Json> = all.iter().copied().filter(|r| r["hidden"] == Json::Bool(true)).take(8).collect();
-            let linked: Vec<&Json> = all.iter().copied().filter(|r| r["hidden"] != Json::Bool(true)).take(6).collect();
-            let rows = |xs: &[&Json]| -> Vec<Vec<String>> {
-                xs.iter().map(|r| vec![st(&r["file"]), st(&r["score"]), format!("{}x", st(&r["commits"]))]).collect()
-            };
-            if !hidden.is_empty() {
-                o += &format!("\n  {}\n", s.red(&s.bold("⚠ Easy to forget: git shows these changing with this code, but NO import or call links them")));
-                o += &table(&s, &["file", "score", "together"], &rows(&hidden), &[72, 6, 8]);
-            }
-            if !linked.is_empty() {
-                o += &format!("\n  {}\n", s.yellow("Also usually changes with it (linked in code, so a compiler or test may catch these)"));
-                o += &table(&s, &["file", "score", "together"], &rows(&linked), &[72, 6, 8]);
-            }
-            if all.is_empty() {
-                o += &format!("\n  {}\n", s.green("No co-change partner is missing."));
-            }
-            if let Some(ws) = v["warnings"].as_array().filter(|a| !a.is_empty()) {
-                o += &format!("\n  {}\n", s.bold("🧠 Agent warnings on the change and its partners"));
-                for w in ws {
-                    o += &format!("    {} {}  {}\n", sev(&s, &w["severity"]), s.magenta(&st(&w["slot"])), st(&w["file"]));
-                    o += &wrap(&st(&w["summary"]), 88, "             ");
-                }
-            }
-        }
-        "backtest" => {
-            let r = &v["recall_at_k"];
-            o += &format!("{} {} commits · {} leave-one-out trials · top-{}\n", s.bold("🎯 Backtest: \"which file did I forget?\""), st(&v["test_commits"]), st(&v["trials"]), st(&v["k"]));
-            o += &s.dim(&format!("  {}\n\n", st(&v["method"])));
-            let bar = |p: f64| "█".repeat((p / 2.5).round() as usize);
-            for (name, key) in [("same directory", "same_directory"), ("import graph only", "imports_only"), ("git co-change only", "cochange_only"), ("as shipped in review", "review_rule"), ("RepoCortex (both)", "repocortex")] {
-                let p = r[key].as_f64().unwrap_or(0.0);
-                let line = format!("  {:<20} {:>5.1}%  {}", name, p, bar(p));
-                o += &(if key == "repocortex" { s.green(&s.bold(&line)) } else { line });
-                o.push('\n');
-            }
-            let (base, ours) = (r["imports_only"].as_f64().unwrap_or(0.0), r["repocortex"].as_f64().unwrap_or(0.0));
-            if base > 0.0 {
-                o += &format!("\n  {} the import graph alone at finding the forgotten file.\n", s.green(&s.bold(&format!("{:.2}×", ours / base))));
-            }
-            o += &format!(
-                "\n  {} of the forgotten files had {} import link to the rest of the commit; RepoCortex still recovered {} of them.\n",
-                s.bold(&st(&v["invisible_to_imports"])), s.bold("no"), s.green(&s.bold(&st(&v["caught_although_invisible"])))
-            );
-            for e in v["examples"].as_array().into_iter().flatten().take(4) {
-                o += &s.dim(&format!("    e.g. commit {} forgot {}\n", st(&e["commit"]), st(&e["forgot"])));
-            }
-        }
+        "review" => o += &review_view(&s, v),
+        "backtest" if v.get("fitted_weights").is_some() => o += &fit_view(&s, v),
+        "backtest" => o += &backtest_view(&s, v),
         "why" => {
             o += &format!("{} {} ⇄ {}\n", s.bold("🔗 Why coupled:"), s.cyan(&st(&v["a"])), s.cyan(&st(&v["b"])));
             if v["edge"].is_object() {
@@ -408,3 +389,174 @@ pub fn render(kind: &str, v: &Json) -> String {
     o += &footer(&s, v);
     o
 }
+
+fn pct(v: &Json) -> String {
+    v.as_f64().map_or("–".into(), |p| format!("{p:.1}%"))
+}
+
+/// `query review`: hidden partners first, then the ranker's other likely files.
+fn review_view(s: &Style, v: &Json) -> String {
+    let mut o = String::new();
+    let verdict = st(&v["verdict"]);
+    let badge = match verdict.as_str() {
+        "OK" => s.green(&s.bold(" ✔ OK ")),
+        "CHECK" => s.yellow(&s.bold(" ● CHECK ")),
+        _ => s.red(&s.bold(" ⚠ REVIEW ")),
+    };
+    o += &format!("{} {}  {} files changed · {} direct dependents\n", s.bold("🧾 Change review"), badge, v["files"].as_array().map_or(0, |a| a.len()), st(&v["direct_dependents"]));
+    for f in v["files"].as_array().into_iter().flatten() {
+        o += &format!("    {} {}\n", s.dim("changed"), st(f));
+    }
+    if let Some(u) = v["unknown_files"].as_array().filter(|a| !a.is_empty()) {
+        o += &s.dim(&format!("    ({} file(s) not in the index: {})\n", u.len(), trunc(&st(&Json::Array(u.clone())), 80)));
+    }
+    let all: Vec<&Json> = v["likely_missing"].as_array().into_iter().flatten().collect();
+    let hidden: Vec<&Json> = match v["hidden_partners"].as_array() {
+        Some(h) => h.iter().take(8).collect(),
+        None => all.iter().copied().filter(|r| r["hidden"] == Json::Bool(true)).take(8).collect(),
+    };
+    let likely: Vec<&Json> = all.iter().copied().filter(|r| r["hidden"] != Json::Bool(true) && r["score"].as_f64().unwrap_or(0.0) >= 0.02).take(8).collect();
+    let rows = |xs: &[&Json]| -> Vec<Vec<String>> {
+        xs.iter()
+            .map(|r| {
+                let chance = r["score"].as_f64().map_or("–".into(), |p| format!("{:.0}%", p * 100.0));
+                vec![format!("#{}", st(&r["rank"])), st(&r["file"]), chance, st(&r["why"])]
+            })
+            .collect()
+    };
+    if !hidden.is_empty() {
+        o += &format!("\n  {}\n", s.red(&s.bold("⚠ Easy to forget: git shows these changing with this code, but NO import or call links them")));
+        let hrows: Vec<Vec<String>> = hidden
+            .iter()
+            .map(|r| vec![st(&r["file"]), format!("{}x", st(&r["commits"])), format!("{:.2}", r["cochange"].as_f64().unwrap_or(0.0)), format!("#{}", st(&r["rank"]))])
+            .collect();
+        o += &table(s, &["file", "together", "co-change", "ranker"], &hrows, &[72, 8, 9, 6]);
+    }
+    if !likely.is_empty() {
+        o += &format!("\n  {}\n", s.yellow("Most likely to change with it too (learned ranker; linked ones a compiler or test may also catch)"));
+        o += &table(s, &["rank", "file", "chance", "why"], &rows(&likely), &[4, 64, 6, 44]);
+    }
+    if hidden.is_empty() && likely.is_empty() {
+        o += &format!("\n  {}\n", s.green("No likely partner is missing."));
+    }
+    o += &s.dim(&format!("\n  chance = the ranker's share if exactly one file were forgotten · {} candidates scored\n", st(&v["candidates_scored"])));
+    if let Some(ws) = v["warnings"].as_array().filter(|a| !a.is_empty()) {
+        o += &format!("\n  {}\n", s.bold("🧠 Agent warnings on the change and its partners"));
+        for w in ws {
+            o += &format!("    {} {}  {}\n", sev(s, &w["severity"]), s.magenta(&st(&w["slot"])), st(&w["file"]));
+            o += &wrap(&st(&w["summary"]), 88, "             ");
+        }
+    }
+    o
+}
+
+const BACKTEST_METHODS: [(&str, &str); 6] = [
+    ("same_directory", "same directory"),
+    ("imports_only", "import graph only"),
+    ("cochange_only", "git co-change only"),
+    ("previous_ranker", "v1: 4·co-change + imports"),
+    ("review_rule", "as shipped in review"),
+    ("repocortex", "RepoCortex learned ranker"),
+];
+
+/// `query backtest`: top-1/5/10/MRR for every method, then every window.
+fn backtest_view(s: &Style, v: &Json) -> String {
+    let mut o = String::new();
+    let k = v["k"].as_u64().unwrap_or(5);
+    let r = &v["recall_at_k"];
+    let m = &v["metrics"];
+    let role = v["windows"].get(0).and_then(|w| w["role"].as_str()).unwrap_or("");
+    o += &format!(
+        "{} {} commits · {} leave-one-out trials{}\n",
+        s.bold("🎯 Backtest: \"which file did I forget?\""),
+        st(&v["test_commits"]),
+        st(&v["trials"]),
+        if role == "held-out" { s.green(" · held-out window") } else { s.yellow(&format!(" · {role} window (in-sample)")) }
+    );
+    o.push('\n');
+    o += &s.dim(&format!("  {:<27} {:>6} {:>6} {:>6} {:>6}   top-{k}\n", "", "top-1", "top-5", "top-10", "MRR"));
+    let bar = |p: f64| "█".repeat((p / 2.5).round() as usize);
+    for (key, name) in BACKTEST_METHODS {
+        if m[key].is_null() && r[key].is_null() {
+            continue;
+        }
+        let x = &m[key];
+        let line = format!(
+            "  {:<27} {:>6} {:>6} {:>6} {:>6}   {}",
+            name,
+            pct(&x["top1"]),
+            pct(&x["top5"]),
+            pct(&x["top10"]),
+            x["mrr"].as_f64().map_or("–".into(), |v| format!("{v:.3}")),
+            bar(r[key].as_f64().unwrap_or(0.0))
+        );
+        o += &(if key == "repocortex" { s.green(&s.bold(&line)) } else { line });
+        o.push('\n');
+    }
+    let (base, v1, ours) = (r["imports_only"].as_f64().unwrap_or(0.0), r["previous_ranker"].as_f64().unwrap_or(0.0), r["repocortex"].as_f64().unwrap_or(0.0));
+    if base > 0.0 {
+        o += &format!(
+            "\n  {} the import graph alone at top-{k}, {} over the v1 ranker.\n",
+            s.green(&s.bold(&format!("{:.2}×", ours / base))),
+            s.green(&s.bold(&format!("{:+.1} pts", ours - v1)))
+        );
+    }
+    if let Some(ws) = v["windows"].as_array().filter(|a| a.len() > 1) {
+        o += &format!("\n  {}\n", s.bold("Every window (weights fitted on the fit windows only, then frozen)"));
+        let rows: Vec<Vec<String>> = ws
+            .iter()
+            .map(|w| {
+                let sk = w["skip"].as_u64().unwrap_or(0);
+                let n = w["commits"].as_u64().unwrap_or(0);
+                let mm = &w["metrics"];
+                vec![
+                    format!("commits {}–{}", sk + 1, sk + n),
+                    st(&w["role"]),
+                    st(&w["trials"]),
+                    pct(&mm["imports_only"]["top5"]),
+                    pct(&mm["previous_ranker"]["top5"]),
+                    pct(&mm["repocortex"]["top1"]),
+                    pct(&mm["repocortex"]["top5"]),
+                    pct(&mm["repocortex"]["top10"]),
+                    format!("{:.3}", mm["repocortex"]["mrr"].as_f64().unwrap_or(0.0)),
+                ]
+            })
+            .collect();
+        o += &table(s, &["window (newest first)", "role", "trials", "imports@5", "v1@5", "ours@1", "ours@5", "ours@10", "MRR"], &rows, &[22, 8, 6, 9, 6, 6, 6, 7, 5]);
+    }
+    o += &format!(
+        "\n  {} of the forgotten files had {} import link to the rest of the commit; RepoCortex still put {} of them in its top {k}.\n",
+        s.bold(&st(&v["invisible_to_imports"])),
+        s.bold("no"),
+        s.green(&s.bold(&st(&v["caught_although_invisible"])))
+    );
+    for e in v["examples"].as_array().into_iter().flatten().take(4) {
+        o += &s.dim(&format!("    e.g. commit {} forgot {} (ranked #{})\n", st(&e["commit"]), st(&e["forgot"]), st(&e["rank"])));
+    }
+    o.push('\n');
+    o += &wrap(&format!("Method: {}. Details: docs/RANKING.md", st(&v["method"])), 96, "  ").lines().map(|l| s.dim(l)).collect::<Vec<_>>().join("\n");
+    o.push('\n');
+    o
+}
+
+/// `query backtest --fit`: the refitted weights and how they score per window.
+fn fit_view(s: &Style, v: &Json) -> String {
+    let mut o = format!("{} conditional logit · L2 {} · {} sampled negatives per trial\n\n", s.bold("🧮 Ranker fit"), st(&v["l2"]), st(&v["negatives_per_trial"]));
+    let rows: Vec<Vec<String>> = v["fitted_weights"].as_array().into_iter().flatten().map(|w| vec![st(&w["feature"]), format!("{:+.3}", w["weight"].as_f64().unwrap_or(0.0))]).collect();
+    o += &table(s, &["feature", "weight"], &rows, &[20, 8]);
+    let rows: Vec<Vec<String>> = v["windows"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|w| {
+            let sk = w["skip"].as_u64().unwrap_or(0);
+            let (a, b) = (&w["in_sample"], &w["leave_one_window_out"]);
+            vec![format!("commits {}–{}", sk + 1, sk + w["commits"].as_u64().unwrap_or(0)), st(&w["trials"]), pct(&a["top5"]), format!("{:.3}", a["mrr"].as_f64().unwrap_or(0.0)), pct(&b["top5"]), format!("{:.3}", b["mrr"].as_f64().unwrap_or(0.0))]
+        })
+        .collect();
+    o += &format!("\n  {}\n", s.bold("Fit windows (the newest window is never used)"));
+    o += &table(s, &["window", "trials", "in@5", "in MRR", "LOWO@5", "LOWO MRR"], &rows, &[20, 6, 6, 6, 6, 8]);
+    o += &s.dim("  LOWO = weights fitted on the other three windows, scored on this one\n");
+    o
+}
+

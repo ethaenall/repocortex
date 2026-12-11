@@ -125,7 +125,7 @@ pub fn record_in_tx(conn: &mut Connection, input: &LessonInput) -> Result<Record
          CREATE (e:Episode {id: $eid, agent_id: $agent, session: $session, task: $task, recordedAt: datetime($at)}) \
          CREATE (e)-[:TOUCHED]->(f) \
          CREATE (l:Lesson {id: $lid, slot: $slot, summary: $summary, error_type: $etype, severity: $sev, \
-                 agent_id: $agent, file_path: $path, validFrom: datetime($at), validTo: null, \
+                 agent_id: $agent, file_path: $path, validFrom: datetime($at), validTo: null, source: 'agent', \
                  recordedAt: datetime($at), closedAt: null, embedding: vector($emb, 256, FLOAT32)}) \
          CREATE (l)-[:FROM]->(e) \
          CREATE (l)-[:APPLIES_TO]->(f)",
@@ -151,6 +151,74 @@ pub fn record_in_tx(conn: &mut Connection, input: &LessonInput) -> Result<Record
     Ok(Recorded { lesson_id, episode_id, superseded: superseded.into_iter().next(), recorded_at: at, retries: 0 })
 }
 
+/// Where a lesson came from, stored as plain properties on the `Lesson` node.
+///
+/// `source` is `"agent"` (default for every `record_lesson`), `"seed"` (the
+/// hand-written demo memories) or `"git-mined"` (extracted from the
+/// repository's own history by `mine`). Mined lessons also carry the commits
+/// they were derived from, so every claim can be checked with `git show`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct Provenance {
+    pub source: String,
+    /// Mining rule that produced the lesson (`revert`, `fixup`, `missed-partner`, ...).
+    #[serde(default)]
+    pub kind: Option<String>,
+    /// Full commit shas, oldest first.
+    #[serde(default)]
+    pub commits: Vec<String>,
+    /// ISO-8601 author dates of `commits`, same order.
+    #[serde(default)]
+    pub commit_dates: Vec<String>,
+    /// Author names of `commits`, same order.
+    #[serde(default)]
+    pub authors: Vec<String>,
+    /// Verbatim excerpt of the commit message / release note the lesson rests on.
+    #[serde(default)]
+    pub evidence: Option<String>,
+    /// Why the commits were linked (shared ticket, PR reference, shared words).
+    #[serde(default)]
+    pub link: Option<String>,
+    /// Text to embed instead of the summary (shas, dates and template words
+    /// in a long mined summary only add noise to the vector).
+    #[serde(default)]
+    pub embed_text: Option<String>,
+}
+
+/// [`record_in_tx`] plus the provenance properties, in the same transaction.
+pub fn record_with_provenance_in_tx(conn: &mut Connection, input: &LessonInput, prov: &Provenance) -> Result<Recorded> {
+    let rec = record_in_tx(conn, input)?;
+    let strs = |v: &[String]| db::list(v.iter().map(s).collect());
+    conn.query_with_params(
+        "MATCH (l:Lesson {id: $lid}) SET l.source = $source, l.kind = $kind, l.commits = $commits, \
+         l.commit_dates = $dates, l.authors = $authors, l.evidence = $evidence, l.link = $link",
+        params(vec![
+            ("lid", s(&rec.lesson_id)),
+            ("source", s(&prov.source)),
+            ("kind", prov.kind.as_deref().map(s).unwrap_or(relate::Value::Null)),
+            ("commits", strs(&prov.commits)),
+            ("dates", strs(&prov.commit_dates)),
+            ("authors", strs(&prov.authors)),
+            ("evidence", prov.evidence.as_deref().map(s).unwrap_or(relate::Value::Null)),
+            ("link", prov.link.as_deref().map(s).unwrap_or(relate::Value::Null)),
+        ]),
+    )?;
+    if let Some(text) = &prov.embed_text {
+        let emb = embed::embed(&format!("{} {} {} {}", input.slot, input.error_type, text, input.file_path));
+        conn.query_with_params(
+            "MATCH (l:Lesson {id: $lid}) SET l.embedding = vector($emb, 256, FLOAT32)",
+            params(vec![("lid", s(&rec.lesson_id)), ("emb", floats(&emb))]),
+        )?;
+    }
+    Ok(rec)
+}
+
+/// [`record_lesson`] with [`Provenance`]: one transaction, conflict retry.
+pub fn record_with_provenance(conn: &mut Connection, input: &LessonInput, prov: &Provenance) -> Result<Recorded> {
+    let (mut rec, retries) = db::with_tx_retry(conn, 12, |c| record_with_provenance_in_tx(c, input, prov))?;
+    rec.retries = retries;
+    Ok(rec)
+}
+
 /// `record_lesson`: explicit transaction + conflict retry with backoff.
 pub fn record_lesson(conn: &mut Connection, input: &LessonInput) -> Result<Recorded> {
     let (mut rec, retries) = db::with_tx_retry(conn, 12, |c| record_in_tx(c, input))?;
@@ -171,7 +239,9 @@ pub fn lesson_history(conn: &mut Connection, file_path: &str) -> Result<Json> {
                 l.severity AS severity, e.agent_id AS agent, e.session AS session, \
                 toString(l.validFrom) AS validFrom, toString(l.validTo) AS validTo, \
                 toString(l.recordedAt) AS recordedAt, toString(l.closedAt) AS closedAt, \
-                l.closedAt IS NULL AS active, old.id AS supersedes, newer.id AS superseded_by \
+                l.closedAt IS NULL AS active, old.id AS supersedes, newer.id AS superseded_by, \
+                coalesce(l.source, 'agent') AS source, l.kind AS kind, l.commits AS commits, \
+                l.commit_dates AS commit_dates, l.authors AS authors \
          ORDER BY slot, l.recordedAt DESC",
         params(vec![("path", s(file_path))]),
     )?;

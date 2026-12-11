@@ -19,7 +19,9 @@ interface Seed {
   imports: { a: string; b: string }[];
   cochanges: { a: string; b: string; count: number; confidence: number; hidden: boolean }[];
   episodes: { id: string; agent_id: string; session: string; task: string; recordedAt: string; file: string | null }[];
-  lessons: { id: string; slot: string; summary: string; error_type: string; severity: string; validFrom: string; validTo: string | null; recordedAt: string; closedAt: string | null; file: string; episode: string; embedding: number[] }[];
+  lessons: { id: string; slot: string; summary: string; error_type: string; severity: string; validFrom: string; validTo: string | null; recordedAt: string; closedAt: string | null; file: string; episode: string; embedding: number[];
+    /** Optional provenance (newer seeds): hand-written seed vs mined from git history. */
+    source?: "seed" | "git-mined" | string; commits?: string[]; author?: string }[];
   supersedes: { new: string; old: string }[];
 }
 interface Result {
@@ -42,12 +44,29 @@ interface GNode {
   crate?: string;
   meta: Record<string, unknown>;
   closed?: boolean;
+  /** 0..1 highlight level, eased toward its target every frame. */
+  vis: number;
+  /** Lessons: 0..1 presence at the current as-of instant (pops in, strikes out). */
+  born: number;
+  /** Files: risk normalised to 0..1, drives the halo. */
+  halo: number;
+  /** Intro flight: start point, stagger, and this frame's drawn position. */
+  ix: number;
+  iy: number;
+  delay: number;
+  px: number;
+  py: number;
+  appear: number;
 }
 interface GEdge {
   a: GNode;
   b: GNode;
   kind: "imports" | "cochange" | "applies" | "supersedes";
   w: number;
+  hidden?: boolean;
+  count?: number;
+  /** Particle phase offset. */
+  seed: number;
 }
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -57,6 +76,7 @@ const timingEl = $("timing");
 const resultsEl = $("results");
 const explainEl = $("explain");
 const titleEl = $("result-title");
+const resultMetaEl = $("result-meta");
 const statsEl = $("stats");
 const tooltip = $("tooltip");
 const canvas = $<HTMLCanvasElement>("graph");
@@ -109,7 +129,7 @@ async function hydrate(): Promise<number> {
       ["UNWIND $rows AS r MATCH (a:File {path: r.a}) MATCH (b:File {path: r.b}) CREATE (a)-[:IMPORTS]->(b)", seed.imports],
       ["UNWIND $rows AS r MATCH (a:File {path: r.a}) MATCH (b:File {path: r.b}) CREATE (a)-[:CO_CHANGED_WITH {count: r.count, confidence: toFloat(r.confidence), hidden: r.hidden}]->(b)", seed.cochanges],
       ["UNWIND $rows AS r CREATE (e:Episode {id: r.id, agent_id: r.agent_id, session: r.session, task: r.task, recordedAt: datetime(r.recordedAt)}) WITH e, r MATCH (f:File {path: r.file}) CREATE (e)-[:TOUCHED]->(f)", seed.episodes],
-      ["UNWIND $rows AS r MATCH (f:File {path: r.file}) MATCH (e:Episode {id: r.episode}) CREATE (l:Lesson {id: r.id, slot: r.slot, summary: r.summary, error_type: r.error_type, severity: r.severity, file_path: r.file, validFrom: datetime(r.validFrom), validTo: CASE WHEN r.validTo IS NULL THEN null ELSE datetime(r.validTo) END, recordedAt: datetime(r.recordedAt), closedAt: CASE WHEN r.closedAt IS NULL THEN null ELSE datetime(r.closedAt) END, embedding: vector(r.embedding, 256, FLOAT32)}) CREATE (l)-[:APPLIES_TO]->(f) CREATE (l)-[:FROM]->(e)", seed.lessons],
+      ["UNWIND $rows AS r MATCH (f:File {path: r.file}) MATCH (e:Episode {id: r.episode}) CREATE (l:Lesson {id: r.id, slot: r.slot, summary: r.summary, error_type: r.error_type, severity: r.severity, file_path: r.file, validFrom: datetime(r.validFrom), validTo: CASE WHEN r.validTo IS NULL THEN null ELSE datetime(r.validTo) END, recordedAt: datetime(r.recordedAt), closedAt: CASE WHEN r.closedAt IS NULL THEN null ELSE datetime(r.closedAt) END, embedding: vector(r.embedding, 256, FLOAT32), source: r.source, commits: r.commits, author: r.author}) CREATE (l)-[:APPLIES_TO]->(f) CREATE (l)-[:FROM]->(e)", seed.lessons],
       ["UNWIND $rows AS r MATCH (n:Lesson {id: r.new}) MATCH (o:Lesson {id: r.old}) CREATE (n)-[:SUPERSEDES]->(o)", seed.supersedes],
     ];
     for (const [q, rows] of load) must(q, { rows });
@@ -170,7 +190,8 @@ OPTIONAL MATCH (newer:Lesson)-[:SUPERSEDES]->(l)
 RETURN CASE WHEN l.closedAt IS NULL THEN 'ACTIVE' ELSE 'SUPERSEDED' END AS status,
        l.slot AS slot, l.summary AS lesson,
        toString(date(l.validFrom)) AS valid_from, toString(date(l.closedAt)) AS closed_at,
-       newer.id AS superseded_by, f.path AS file, l.id AS id
+       newer.id AS superseded_by, f.path AS file, l.id AS id,
+       l.source AS source, l.commits AS commits, l.author AS author
 ORDER BY slot, l.recordedAt`,
     edges: ["supersedes", "applies"],
   },
@@ -184,7 +205,12 @@ const byId = new Map<string, GNode>();
 const CRATE_COLORS = ["#4da3ff", "#00d1b2", "#b18cff", "#ffd166", "#ff8fab", "#7bdff2", "#c3f584", "#f4a261", "#90a4ff", "#e9c46a"];
 const crateColor = new Map<string, string>();
 let highlight: Set<string> | null = null;
+/** Highlighted nodes that are context, not the answer: drawn half-lit. */
+let soft: Set<string> | null = null;
 let highlightEdges: Set<GEdge> | null = null;
+/** When each hot edge starts drawing itself in (performance.now clock). */
+const edgeStart = new Map<GEdge, number>();
+const edgeFired = new Set<GEdge>();
 let asOf: string | null = null; // ISO date for time travel
 let believedAt: Set<string> | null = null;
 let view = { x: 0, y: 0, k: 1 };
@@ -192,20 +218,53 @@ let viewTarget: { x: number; y: number; k: number } | null = null;
 let pulse: Set<string> = new Set();
 let frame = 0;
 let hover: GNode | null = null;
+/** File hovered in the results table: ringed on the canvas. */
+let rowHover: string | null = null;
 let alpha = 1;
 /** What the camera was last asked to frame, so it can re-fit while the layout settles and on resize. */
 let lastFocus: { ids: string[] | null; pad: number } | null = null;
 /** True once the user pans/zooms by hand: stop auto-fitting until code asks for a new focus. */
 let userMoved = false;
 const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
+const motion = () => !reduceMotion.matches;
+/** Opening "assembly" animation: nodes fly in from the core. */
+let introStart = -1;
+const INTRO_MS = 2900;
+/** Expanding rings (world space) fired when a hidden coupling lights up. */
+const bursts: { id: string; t0: number; color: string }[] = [];
+/** Dotted "no import, no call" hint drawn between two nodes before a reveal. */
+let gapHint: { a: string; b: string; until: number } | null = null;
+/** Canvas-anchored callout card. */
+let callout: { id: string; html: string; at: number } | null = null;
+let now = 0;
+let heroUp = false;
+let heroClearAt = 0;
+
+const clamp01 = (x: number) => (x < 0 ? 0 : x > 1 ? 1 : x);
+const easeOut = (t: number) => 1 - Math.pow(1 - t, 3);
+const easeBack = (t: number) => { const c = 1.9; return 1 + (c + 1) * Math.pow(t - 1, 3) + c * Math.pow(t - 1, 2); };
+function rgb(hex: string): [number, number, number] {
+  const v = parseInt(hex.slice(1, 7), 16);
+  return [(v >> 16) & 255, (v >> 8) & 255, v & 255];
+}
+function rgba(hex: string, a: number) { const [r, g, b] = rgb(hex); return `rgba(${r},${g},${b},${a})`; }
+function mix(hex: string, to: string, t: number) {
+  const a = rgb(hex), b = rgb(to);
+  return `rgb(${a.map((x, i) => Math.round(x + (b[i] - x) * t)).join(",")})`;
+}
 
 function risk(f: Seed["files"][number]) {
   return 10 * Math.log1p(f.churn_count) + 6 * Math.log1p(f.fan_in) + 4 * Math.log1p(f.call_in);
 }
 
+const crateList: string[] = [];
+function crateName(c: string) { return c.replace(/_/g, "-"); }
+
 function buildGraph() {
   const crates = [...new Set(seed.files.map((f) => f.crate))];
+  crateList.push(...crates);
   crates.forEach((c, i) => crateColor.set(c, CRATE_COLORS[i % CRATE_COLORS.length]));
+  const maxRisk = Math.max(...seed.files.map(risk));
   seed.files.forEach((f) => {
     const ci = crates.indexOf(f.crate);
     const ang = (ci / crates.length) * Math.PI * 2;
@@ -213,6 +272,7 @@ function buildGraph() {
       id: f.path, kind: "file", label: f.path.split("/").slice(-2).join("/"),
       x: Math.cos(ang) * 260 + (Math.random() - 0.5) * 80, y: Math.sin(ang) * 260 + (Math.random() - 0.5) * 80,
       vx: 0, vy: 0, r: 3 + Math.sqrt(risk(f)) * 0.9, color: crateColor.get(f.crate)!, crate: f.crate, meta: f,
+      vis: 1, born: 1, halo: risk(f) / maxRisk, ix: 0, iy: 0, delay: 0, px: 0, py: 0, appear: 1,
     };
     nodes.push(n);
     byId.set(n.id, n);
@@ -221,15 +281,28 @@ function buildGraph() {
     const f = byId.get(l.file)!;
     const n: GNode = {
       id: l.id, kind: "lesson", label: l.slot, x: f.x + (Math.random() - 0.5) * 30, y: f.y + (Math.random() - 0.5) * 30,
-      vx: 0, vy: 0, r: 6, color: "#ff5c7a", meta: l, closed: !!l.closedAt,
+      vx: 0, vy: 0, r: 6, color: l.severity === "critical" ? "#ff5c7a" : "#ff8f5c", meta: l, closed: !!l.closedAt,
+      vis: 1, born: 1, halo: 0, ix: 0, iy: 0, delay: 0, px: 0, py: 0, appear: 1,
     };
     nodes.push(n);
     byId.set(n.id, n);
-    edges.push({ a: n, b: f, kind: "applies", w: 0.9 });
+    edges.push({ a: n, b: f, kind: "applies", w: 0.9, seed: Math.random() });
   }
-  for (const e of seed.imports) edges.push({ a: byId.get(e.a)!, b: byId.get(e.b)!, kind: "imports", w: 0.25 });
-  for (const e of seed.cochanges) edges.push({ a: byId.get(e.a)!, b: byId.get(e.b)!, kind: "cochange", w: 0.4 * e.confidence });
-  for (const e of seed.supersedes) edges.push({ a: byId.get(e.new)!, b: byId.get(e.old)!, kind: "supersedes", w: 0.6 });
+  for (const e of seed.imports) edges.push({ a: byId.get(e.a)!, b: byId.get(e.b)!, kind: "imports", w: 0.25, seed: Math.random() });
+  for (const e of seed.cochanges) edges.push({ a: byId.get(e.a)!, b: byId.get(e.b)!, kind: "cochange", w: 0.4 * e.confidence, hidden: e.hidden, count: e.count, seed: Math.random() });
+  for (const e of seed.supersedes) edges.push({ a: byId.get(e.new)!, b: byId.get(e.old)!, kind: "supersedes", w: 0.6, seed: Math.random() });
+}
+
+/** Arm the opening animation: every node starts near the core and flies to its settled spot. */
+function armIntro() {
+  for (const n of nodes) {
+    const ci = n.crate ? crateList.indexOf(n.crate) : crateList.length;
+    const a = Math.random() * Math.PI * 2, rr = 8 + Math.random() * 30;
+    n.ix = Math.cos(a) * rr;
+    n.iy = Math.sin(a) * rr;
+    n.delay = (n.kind === "lesson" ? 1500 : 0) + ci * 28 + Math.random() * 420;
+  }
+  introStart = performance.now();
 }
 
 function tick() {
@@ -271,114 +344,487 @@ function lessonVisible(n: GNode) {
   return believedAt.has(n.id);
 }
 
+/** Replace the set of "hot" edges; newly hot ones draw themselves in (optionally after a delay). */
+function setHot(es: Set<GEdge> | null, delay: (e: GEdge) => number = () => 0) {
+  const prev = highlightEdges;
+  highlightEdges = es;
+  const t = performance.now();
+  const next = new Map<GEdge, number>();
+  let i = 0;
+  if (es) for (const e of es) {
+    const d = delay(e);
+    const keep = prev?.has(e) && d === 0 ? edgeStart.get(e) : undefined;
+    next.set(e, keep ?? t + d + Math.min(i++ * 22, 600));
+  }
+  edgeStart.clear();
+  next.forEach((v, k) => edgeStart.set(k, v));
+  for (const e of [...edgeFired]) if (!next.has(e) || !prev?.has(e)) edgeFired.delete(e);
+}
+
+// ---- sprites: pre-rendered glows and orbs, so a frame is mostly drawImage (no WebGL needed)
+const sprites = new Map<string, HTMLCanvasElement>();
+function sprite(kind: "glow" | "orb", color: string) {
+  const key = kind + color;
+  let c = sprites.get(key);
+  if (c) return c;
+  c = document.createElement("canvas");
+  c.width = c.height = 96;
+  const g = c.getContext("2d")!;
+  if (kind === "glow") {
+    const grd = g.createRadialGradient(48, 48, 0, 48, 48, 48);
+    grd.addColorStop(0, rgba(color, 0.85));
+    grd.addColorStop(0.22, rgba(color, 0.38));
+    grd.addColorStop(0.55, rgba(color, 0.1));
+    grd.addColorStop(1, rgba(color, 0));
+    g.fillStyle = grd;
+    g.fillRect(0, 0, 96, 96);
+  } else {
+    const grd = g.createRadialGradient(36, 32, 2, 48, 48, 46);
+    grd.addColorStop(0, mix(color, "#ffffff", 0.7));
+    grd.addColorStop(0.35, mix(color, "#ffffff", 0.12));
+    grd.addColorStop(0.85, color);
+    grd.addColorStop(1, mix(color, "#000000", 0.35));
+    g.fillStyle = grd;
+    g.beginPath(); g.arc(48, 48, 46, 0, Math.PI * 2); g.fill();
+    g.strokeStyle = "rgba(255,255,255,0.35)"; g.lineWidth = 2.5;
+    g.beginPath(); g.arc(48, 48, 44.5, 0, Math.PI * 2); g.stroke();
+  }
+  sprites.set(key, c);
+  return c;
+}
+
+/** Control point of the gentle arc used for co-change and supersedes edges. */
+function ctrl(e: GEdge) {
+  const ax = e.a.px, ay = e.a.py, bx = e.b.px, by = e.b.py;
+  const mx = (ax + bx) / 2, my = (ay + by) / 2;
+  const bend = e.kind === "cochange" ? (e.hidden ? 0.22 : 0.14) : 0.25;
+  return { x: mx - (by - ay) * bend, y: my + (bx - ax) * bend };
+}
+function qpt(ax: number, ay: number, cx: number, cy: number, bx: number, by: number, t: number) {
+  const u = 1 - t;
+  return { x: u * u * ax + 2 * u * t * cx + t * t * bx, y: u * u * ay + 2 * u * t * cy + t * t * by };
+}
+/** Stroke the first `p` (0..1) of an edge: straight for IMPORTS/APPLIES, arced otherwise. */
+function edgePath(e: GEdge, p = 1) {
+  const ax = e.a.px, ay = e.a.py, bx = e.b.px, by = e.b.py;
+  ctx.beginPath();
+  ctx.moveTo(ax, ay);
+  if (e.kind === "imports" || e.kind === "applies") { ctx.lineTo(ax + (bx - ax) * p, ay + (by - ay) * p); return; }
+  const c = ctrl(e);
+  if (p >= 1) { ctx.quadraticCurveTo(c.x, c.y, bx, by); return; }
+  const c1x = ax + (c.x - ax) * p, c1y = ay + (c.y - ay) * p;
+  const end = qpt(ax, ay, c.x, c.y, bx, by, p);
+  ctx.quadraticCurveTo(c1x, c1y, end.x, end.y);
+}
+
+const EDGE_COLOR: Record<GEdge["kind"], string> = { imports: "#7d93ad", cochange: "#ffb020", applies: "#ff5c7a", supersedes: "#ff5c7a" };
+const HIDDEN_HOT = "#ff4fa3";
+
 function draw() {
-  const dpr = window.devicePixelRatio || 1;
+  now = performance.now();
+  const dpr = Math.min(2, window.devicePixelRatio || 1);
   const w = canvas.clientWidth, h = canvas.clientHeight;
-  if (canvas.width !== w * dpr || canvas.height !== h * dpr) {
-    canvas.width = w * dpr;
-    canvas.height = h * dpr;
+  if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) {
+    canvas.width = Math.round(w * dpr);
+    canvas.height = Math.round(h * dpr);
   }
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.clearRect(0, 0, w, h);
+  const intro = introStart < 0 || !motion() ? 1e9 : now - introStart;
+  const introEdges = clamp01((intro - 900) / 1100);
+  const lerp = motion() ? 0.14 : 1;
+
+  // per-frame node state: intro flight, highlight fade, lesson birth / supersession
+  for (const n of nodes) {
+    const t = intro > INTRO_MS + 1400 ? 1 : easeOut(clamp01((intro - n.delay) / 1150));
+    n.appear = t;
+    n.px = n.ix + (n.x - n.ix) * t;
+    n.py = n.iy + (n.y - n.iy) * t;
+    const target = highlight ? (highlight.has(n.id) ? (soft?.has(n.id) ? 0.42 : 1) : 0.09) : 1;
+    n.vis += (target - n.vis) * lerp;
+    if (n.kind === "lesson") {
+      const tb = lessonVisible(n) ? 1 : 0;
+      n.born += (tb - n.born) * (motion() ? 0.09 : 1);
+      if (Math.abs(tb - n.born) < 0.004) n.born = tb;
+    }
+  }
+
   ctx.translate(w / 2 + view.x, h / 2 + view.y);
   ctx.scale(view.k, view.k);
-  const dim = (id: string) => highlight !== null && !highlight.has(id);
+  const k = view.k;
 
+  // crate nebulae: soft colour clouds that make the crates read as regions
+  ctx.globalCompositeOperation = "lighter";
+  const cl = crateClusters();
+  for (const c of cl) {
+    if (c.n < 3) continue;
+    const a = (highlight ? 0.035 : 0.085) * introEdges;
+    if (a <= 0.001) continue;
+    const g = sprite("glow", c.color);
+    const s = c.rad * 3.2 + 60;
+    ctx.globalAlpha = a;
+    ctx.drawImage(g, c.x - s / 2, c.y - s / 2, s, s);
+  }
+  ctx.globalCompositeOperation = "source-over";
+
+  // ---- edges
+  const hotGlow: GEdge[] = [];
   for (const e of edges) {
+    let la = 1;
     if (e.kind === "applies" || e.kind === "supersedes") {
       const lesson = e.a.kind === "lesson" ? e.a : e.b;
-      if (!lessonVisible(lesson)) continue;
+      la = lesson.born;
+      if (e.kind === "supersedes") la = Math.min(e.a.born, e.b.born);
+      if (la < 0.02) continue;
     }
-    const hot = highlightEdges?.has(e) ?? false;
-    const faded = highlight !== null && !hot && (dim(e.a.id) || dim(e.b.id));
-    ctx.globalAlpha = faded ? 0.05 : hot ? 0.95 : e.kind === "imports" ? 0.22 : 0.5;
-    ctx.lineWidth = (hot ? 2 : 1) / view.k;
-    ctx.setLineDash(e.kind === "cochange" ? [4 / view.k, 3 / view.k] : []);
-    ctx.strokeStyle = e.kind === "imports" ? "#5a6f88" : e.kind === "cochange" ? "#ffb020" : e.kind === "supersedes" ? "#ff5c7a" : "#ff5c7a88";
-    ctx.beginPath();
-    ctx.moveTo(e.a.x, e.a.y);
-    ctx.lineTo(e.b.x, e.b.y);
+    const start = highlightEdges?.has(e) ? edgeStart.get(e) ?? 0 : undefined;
+    const p = start === undefined ? -1 : motion() ? clamp01((now - start) / 750) : 1;
+    if (p > 0) { hotGlow.push(e); if (e.kind !== "imports") continue; }
+    const f = Math.min(e.a.vis, e.b.vis);
+    const base = e.kind === "imports" ? 0.13 : e.kind === "cochange" ? (e.hidden ? 0.42 : 0.3) : 0.55;
+    const a = base * Math.pow(f, 1.4) * la * introEdges * Math.min(e.a.appear, e.b.appear);
+    if (a < 0.008) continue;
+    ctx.globalAlpha = a;
+    ctx.lineWidth = (e.kind === "imports" ? 0.8 : 1) / k;
+    ctx.setLineDash(e.kind === "cochange" ? [4 / k, 3 / k] : []);
+    ctx.strokeStyle = EDGE_COLOR[e.kind];
+    edgePath(e);
     ctx.stroke();
   }
   ctx.setLineDash([]);
-  for (const n of nodes) {
-    if (n.kind === "lesson" && !lessonVisible(n)) continue;
-    ctx.globalAlpha = dim(n.id) ? 0.12 : 1;
-    if (n.kind === "file") {
-      ctx.fillStyle = n.color;
-      ctx.beginPath();
-      ctx.arc(n.x, n.y, n.r, 0, Math.PI * 2);
-      ctx.fill();
-      if (highlight?.has(n.id)) {
-        ctx.strokeStyle = "#fff";
-        ctx.lineWidth = 2 / view.k;
-        ctx.stroke();
+  // hot edges: glow underlay (additive), bright core, flowing particles along co-change
+  for (const e of hotGlow) {
+    const start = edgeStart.get(e) ?? 0;
+    const p = motion() ? easeOut(clamp01((now - start) / 750)) : 1;
+    const la = e.kind === "applies" ? (e.a.kind === "lesson" ? e.a.born : e.b.born) : e.kind === "supersedes" ? Math.min(e.a.born, e.b.born) : 1;
+    const trap = e.kind === "cochange" && !!e.hidden;
+    const col = trap ? HIDDEN_HOT : e.kind === "imports" ? "#9fc4ff" : EDGE_COLOR[e.kind];
+    const width = e.kind === "imports" ? 1.3 : e.kind === "cochange" ? 1.4 + Math.min(3, (e.count ?? 4) / 4) : 1.6;
+    ctx.globalCompositeOperation = "lighter";
+    if (e.kind !== "imports") {
+      ctx.globalAlpha = (trap ? 0.28 : 0.16) * la;
+      ctx.strokeStyle = col;
+      ctx.lineWidth = (width * 4.5) / k;
+      ctx.lineCap = "round";
+      edgePath(e, p);
+      ctx.stroke();
+    }
+    ctx.globalCompositeOperation = "source-over";
+    ctx.globalAlpha = (e.kind === "imports" ? 0.7 : 0.95) * la;
+    ctx.strokeStyle = trap ? "#ffc2e0" : col;
+    ctx.lineWidth = width / k;
+    edgePath(e, p);
+    ctx.stroke();
+    if (trap && p >= 1 && !edgeFired.has(e)) {
+      edgeFired.add(e);
+      if (motion()) {
+        bursts.push({ id: e.a.id, t0: now, color: HIDDEN_HOT }, { id: e.b.id, t0: now, color: HIDDEN_HOT });
       }
-    } else {
-      const closed = believedAt ? false : n.closed;
-      ctx.fillStyle = closed ? "#5b6878" : (n.meta.severity === "critical" ? "#ff5c7a" : "#ff8f5c");
-      ctx.save();
-      ctx.translate(n.x, n.y);
-      ctx.rotate(Math.PI / 4);
-      ctx.fillRect(-n.r / 1.4, -n.r / 1.4, (n.r * 2) / 1.4, (n.r * 2) / 1.4);
-      ctx.restore();
+    }
+    // flowing particles: git keeps pulling these files into the same commit
+    if (e.kind === "cochange" && p >= 1 && motion()) {
+      const c = ctrl(e);
+      const np = 2 + Math.min(4, Math.round((e.count ?? 4) / 4));
+      ctx.globalCompositeOperation = "lighter";
+      const g = sprite("glow", trap ? HIDDEN_HOT : "#ffb020");
+      for (let i = 0; i < np; i++) {
+        const t = (now / 1900 + e.seed + i / np) % 1;
+        const q = qpt(e.a.px, e.a.py, c.x, c.y, e.b.px, e.b.py, t);
+        const s = (trap ? 16 : 12) / Math.sqrt(k);
+        ctx.globalAlpha = 0.9 * Math.sin(Math.PI * t);
+        ctx.drawImage(g, q.x - s / 2, q.y - s / 2, s, s);
+      }
+      ctx.globalCompositeOperation = "source-over";
     }
   }
+  ctx.lineCap = "butt";
+
+  // "no import, no call" gap hint before a reveal
+  if (gapHint && now < gapHint.until) {
+    const a = byId.get(gapHint.a), b = byId.get(gapHint.b);
+    if (a && b) {
+      ctx.globalAlpha = 0.7 * clamp01((gapHint.until - now) / 300);
+      ctx.strokeStyle = "#8b9bb0";
+      ctx.lineWidth = 1.8 / k;
+      ctx.setLineDash([2 / k, 5 / k]);
+      ctx.beginPath(); ctx.moveTo(a.px, a.py); ctx.lineTo(b.px, b.py); ctx.stroke();
+      ctx.setLineDash([]);
+    }
+  }
+
+  // ---- node glow pass (additive): halo grows with risk
+  ctx.globalCompositeOperation = "lighter";
+  for (const n of nodes) {
+    if (n.appear <= 0) continue;
+    if (n.kind === "lesson") {
+      if (n.born < 0.02 || !lessonVisible(n)) continue;
+      const closed = believedAt ? false : n.closed;
+      if (closed) continue;
+      const s = (n.r * 5.5 * n.born) * (n.meta.severity === "critical" && motion() ? 1 + 0.12 * Math.sin(now / 260) : 1);
+      ctx.globalAlpha = 0.55 * n.vis * n.appear;
+      ctx.drawImage(sprite("glow", n.color), n.px - s / 2, n.py - s / 2, s, s);
+      continue;
+    }
+    const hot = highlight?.has(n.id) && !soft?.has(n.id);
+    const s = n.r * (2.4 + 3 * n.halo) * (hot ? 1.3 : 1);
+    const a = (0.1 + 0.4 * n.halo * n.halo + (hot ? 0.12 : 0)) * n.vis * n.appear * (highlight ? 0.8 : 1);
+    if (a < 0.01) continue;
+    ctx.globalAlpha = a;
+    ctx.drawImage(sprite("glow", n.color), n.px - s, n.py - s, s * 2, s * 2);
+  }
+  ctx.globalCompositeOperation = "source-over";
+
+  // ---- node bodies
+  for (const n of nodes) {
+    if (n.appear <= 0) continue;
+    if (n.kind === "file") {
+      ctx.globalAlpha = Math.max(0.16, n.vis) * Math.min(1, n.appear * 1.6);
+      const r = n.r * (0.4 + 0.6 * n.appear);
+      ctx.drawImage(sprite("orb", n.color), n.px - r, n.py - r, r * 2, r * 2);
+      if (highlight?.has(n.id) && !soft?.has(n.id)) {
+        ctx.globalAlpha = 0.85 * n.vis;
+        ctx.strokeStyle = "#ffffff";
+        ctx.lineWidth = 1.6 / k;
+        ctx.beginPath(); ctx.arc(n.px, n.py, r + 2.5 / k, 0, Math.PI * 2); ctx.stroke();
+      }
+    } else {
+      if (n.born < 0.02) continue;
+      const vis = lessonVisible(n);
+      const closed = !vis || (believedAt ? false : n.closed);
+      const sc = vis ? (motion() ? easeBack(clamp01(n.born)) : 1) : 1 + (1 - n.born) * 0.8;
+      const r = (n.r / 1.4) * sc;
+      ctx.save();
+      ctx.translate(n.px, n.py);
+      ctx.globalAlpha = (vis ? Math.max(0.16, n.vis) : n.born * 0.9) * n.appear;
+      ctx.rotate(Math.PI / 4);
+      ctx.fillStyle = closed ? "#5b6878" : n.color;
+      ctx.fillRect(-r, -r, r * 2, r * 2);
+      ctx.strokeStyle = closed ? "#8592a3" : "#ffd0da";
+      ctx.lineWidth = 1 / k;
+      ctx.strokeRect(-r, -r, r * 2, r * 2);
+      ctx.restore();
+      if (!vis) {
+        // superseded while you watch: struck out, then gone
+        ctx.globalAlpha = n.born;
+        ctx.strokeStyle = "#ff5c7a";
+        ctx.lineWidth = 2 / k;
+        const s = r * 1.6;
+        ctx.beginPath(); ctx.moveTo(n.px - s, n.py - s); ctx.lineTo(n.px + s, n.py + s); ctx.moveTo(n.px + s, n.py - s); ctx.lineTo(n.px - s, n.py + s); ctx.stroke();
+      }
+    }
+  }
+
   // pulsing rings on the node(s) the story is about
+  const ring = (n: GNode, t: number, color: string, width = 2) => {
+    ctx.globalAlpha = 1 - t;
+    ctx.strokeStyle = color;
+    ctx.lineWidth = width / k;
+    ctx.beginPath();
+    ctx.arc(n.px, n.py, n.r + (6 + 22 * t) / k, 0, Math.PI * 2);
+    ctx.stroke();
+  };
   for (const id of pulse) {
     const n = byId.get(id);
     if (!n) continue;
-    const t = reduceMotion.matches ? 0.25 : (frame % 90) / 90;
-    ctx.globalAlpha = 1 - t;
-    ctx.strokeStyle = n.kind === "lesson" ? "#ff5c7a" : "#ffffff";
-    ctx.lineWidth = 2 / view.k;
-    ctx.beginPath();
-    ctx.arc(n.x, n.y, n.r + (6 + 22 * t) / view.k, 0, Math.PI * 2);
-    ctx.stroke();
+    const t = motion() ? ((now / 1500) % 1) : 0.25;
+    ring(n, t, n.kind === "lesson" ? "#ff5c7a" : "#ffffff");
+    if (motion()) ring(n, (t + 0.5) % 1, n.kind === "lesson" ? "#ff5c7a" : "#ffffff", 1.2);
+  }
+  for (let i = bursts.length - 1; i >= 0; i--) {
+    const b = bursts[i], n = byId.get(b.id);
+    const t = (now - b.t0) / 1100;
+    if (!n || t >= 1) { bursts.splice(i, 1); continue; }
+    ctx.globalAlpha = (1 - t) * 0.9;
+    ctx.strokeStyle = b.color;
+    ctx.lineWidth = (3 * (1 - t) + 0.5) / k;
+    ctx.beginPath(); ctx.arc(n.px, n.py, n.r + (4 + 60 * easeOut(t)) / k, 0, Math.PI * 2); ctx.stroke();
+  }
+  if (rowHover) {
+    const n = byId.get(rowHover);
+    if (n) {
+      ctx.globalAlpha = 1;
+      ctx.strokeStyle = "#ffffff";
+      ctx.lineWidth = 2 / k;
+      ctx.setLineDash([3 / k, 3 / k]);
+      ctx.beginPath(); ctx.arc(n.px, n.py, n.r + 7 / k, 0, Math.PI * 2); ctx.stroke();
+      ctx.setLineDash([]);
+    }
   }
   ctx.globalAlpha = 1;
-  drawLabels(w, h);
+  drawLabels(w, h, cl, intro);
+  drawGapLabel(w, h);
+  placeCallout(w, h);
 }
 
-/** Screen-space labels, highest priority first, skipping any that would overlap. */
-function drawLabels(w: number, h: number) {
-  ctx.setTransform(window.devicePixelRatio || 1, 0, 0, window.devicePixelRatio || 1, 0, 0);
+/** Crate centroids in world space, for nebulae and region labels. */
+function crateClusters() {
+  const acc = new Map<string, { x: number; y: number; n: number; d: number }>();
+  for (const n of nodes) {
+    if (n.kind !== "file" || !n.crate) continue;
+    const a = acc.get(n.crate) ?? { x: 0, y: 0, n: 0, d: 0 };
+    a.x += n.px; a.y += n.py; a.n++;
+    acc.set(n.crate, a);
+  }
+  const out: { crate: string; color: string; x: number; y: number; n: number; rad: number }[] = [];
+  for (const [crate, a] of acc) out.push({ crate, color: crateColor.get(crate)!, x: a.x / a.n, y: a.y / a.n, n: a.n, rad: 0 });
+  for (const n of nodes) {
+    if (n.kind !== "file" || !n.crate) continue;
+    const c = out.find((o) => o.crate === n.crate)!;
+    c.rad += Math.hypot(n.px - c.x, n.py - c.y) / c.n;
+  }
+  return out;
+}
+
+/** Screen-space labels, highest priority first; each tries four spots before giving up. */
+function drawLabels(w: number, h: number, cl: ReturnType<typeof crateClusters>, intro: number) {
+  const dpr = Math.min(2, window.devicePixelRatio || 1);
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  // labels wait for the title card to clear, then fade in
+  if (heroUp) heroClearAt = now;
+  const fade = Math.min(clamp01((intro - 1900) / 700), heroClearAt ? clamp01((now - heroClearAt) / 500) : 1);
+  if (fade <= 0) return;
   const cand: { n: GNode; p: number }[] = [];
   for (const n of nodes) {
-    if (n.kind === "lesson" && !lessonVisible(n)) continue;
+    if (n.kind === "lesson" && (!lessonVisible(n) || n.born < 0.5)) continue;
     let p = -1;
-    if (n === hover) p = 1e6;
+    if (n === hover || n.id === rowHover) p = 1e6;
     else if (pulse.has(n.id)) p = 1e5;
-    else if (highlight) { if (highlight.has(n.id)) p = n.r + (n.kind === "lesson" ? 4 : 0); }
+    else if (highlight) { if (highlight.has(n.id)) p = (soft?.has(n.id) ? 0 : 20) + n.r + (n.kind === "lesson" ? 4 : 0); }
     else if (n.kind === "file" && n.r > 9.5) p = n.r;
     if (p >= 0) cand.push({ n, p });
   }
   cand.sort((a, b) => b.p - a.p);
   const boxes: [number, number, number, number][] = [];
-  const max = highlight ? 22 : 14;
-  ctx.font = "600 11.5px Inter, system-ui, sans-serif";
+  const overlaps = (bx: [number, number, number, number]) => boxes.some((b) => !(bx[2] < b[0] || bx[0] > b[2] || bx[3] < b[1] || bx[1] > b[3]));
+  // node discs are obstacles too, so labels don't sit on top of other highlighted nodes
+  const max = highlight ? 24 : 14;
   ctx.textBaseline = "middle";
   let shown = 0;
   for (const { n, p } of cand) {
     if (shown >= max && p < 1e5) break;
-    const sx = w / 2 + view.x + n.x * view.k, sy = h / 2 + view.y + n.y * view.k;
+    const sx = w / 2 + view.x + n.px * view.k, sy = h / 2 + view.y + n.py * view.k;
     if (sx < -40 || sy < 0 || sx > w || sy > h) continue;
+    const big = p >= 1e5;
+    ctx.font = big ? "700 12.5px Inter, system-ui, sans-serif" : "600 11.5px Inter, system-ui, sans-serif";
     const text = n.label;
-    const tw = ctx.measureText(text).width;
-    const x = sx + n.r * view.k + 6, y = sy;
-    const box: [number, number, number, number] = [x - 4, y - 9, x + tw + 4, y + 9];
-    if (p < 1e5 && boxes.some((b) => !(box[2] < b[0] || box[0] > b[2] || box[3] < b[1] || box[1] > b[3]))) continue;
-    boxes.push(box);
+    const tw = ctx.measureText(text).width + (n.kind === "file" ? 12 : 0);
+    const rr = n.r * view.k + 7;
+    const hh = big ? 11 : 10;
+    const spots: [number, number][] = [[sx + rr, sy], [sx - rr - tw, sy], [sx - tw / 2, sy - rr - hh], [sx - tw / 2, sy + rr + hh]];
+    let placed: [number, number, number, number] | null = null, at: [number, number] = spots[0];
+    for (const s of spots) {
+      const box: [number, number, number, number] = [s[0] - 5, s[1] - hh, s[0] + tw + 5, s[1] + hh];
+      if (box[0] < 2 || box[2] > w - 2) continue;
+      if (!overlaps(box)) { placed = box; at = s; break; }
+    }
+    if (!placed) {
+      if (!big) continue;
+      at = spots[0];
+      placed = [at[0] - 5, at[1] - hh, at[0] + tw + 5, at[1] + hh];
+    }
+    boxes.push(placed);
     shown++;
-    ctx.globalAlpha = 0.85;
-    ctx.fillStyle = "#0b0f14";
+    const dimmed = highlight && !highlight.has(n.id) && !big;
+    ctx.globalAlpha = fade * (dimmed ? 0.5 : 1) * (soft?.has(n.id) && !big ? 0.7 : 1);
+    ctx.fillStyle = big ? "rgba(11,15,20,0.92)" : "rgba(11,15,20,0.78)";
     ctx.beginPath();
-    ctx.roundRect(box[0], box[1], box[2] - box[0], box[3] - box[1], 4);
+    ctx.roundRect(placed[0], placed[1], placed[2] - placed[0], placed[3] - placed[1], hh);
     ctx.fill();
-    ctx.globalAlpha = 1;
-    ctx.fillStyle = pulse.has(n.id) ? "#ffffff" : n.kind === "lesson" ? "#ff9db0" : "#c9d6e3";
-    ctx.fillText(text, x, y);
+    if (big) {
+      ctx.strokeStyle = n.kind === "lesson" ? "rgba(255,92,122,0.7)" : rgba(n.color, 0.75);
+      ctx.lineWidth = 1;
+      ctx.stroke();
+    }
+    let tx = at[0];
+    if (n.kind === "file") {
+      ctx.fillStyle = n.color;
+      ctx.beginPath(); ctx.arc(tx + 3, at[1], 3, 0, Math.PI * 2); ctx.fill();
+      tx += 12;
+    }
+    ctx.fillStyle = big ? "#ffffff" : n.kind === "lesson" ? "#ffb3c2" : "#d5e1ee";
+    ctx.fillText(text, tx, at[1] + 0.5);
   }
+  // crate region names, quietly, where they don't fight node labels
+  if (!highlight) {
+    ctx.font = "700 10px Inter, system-ui, sans-serif";
+    for (const c of cl) {
+      if (c.n < 4) continue;
+      const name = crateName(c.crate).toUpperCase();
+      const tw = ctx.measureText(name).width * 1.12;
+      const sx = w / 2 + view.x + c.x * view.k - tw / 2, sy = h / 2 + view.y + (c.y - c.rad - 14) * view.k;
+      const box: [number, number, number, number] = [sx - 4, sy - 7, sx + tw + 4, sy + 7];
+      if (box[0] < 0 || box[2] > w || box[1] < 40 || box[3] > h || overlaps(box)) continue;
+      boxes.push(box);
+      ctx.globalAlpha = 0.55 * fade;
+      ctx.fillStyle = c.color;
+      ctx.letterSpacing = "1.2px";
+      ctx.fillText(name, sx, sy);
+      ctx.letterSpacing = "0px";
+    }
+  }
+  ctx.globalAlpha = 1;
+}
+
+/** The "no IMPORTS · no CALLS" pill, in screen space so node labels can't cover it. */
+function drawGapLabel(w: number, h: number) {
+  if (!gapHint || now >= gapHint.until) return;
+  const a = byId.get(gapHint.a), b = byId.get(gapHint.b);
+  if (!a || !b) return;
+  const mx = w / 2 + view.x + ((a.px + b.px) / 2) * view.k, my = h / 2 + view.y + ((a.py + b.py) / 2) * view.k;
+  const txt = "no IMPORTS · no CALLS";
+  ctx.globalAlpha = clamp01((gapHint.until - now) / 300);
+  ctx.font = "700 11.5px Inter, system-ui, sans-serif";
+  const tw = ctx.measureText(txt).width;
+  ctx.fillStyle = "rgba(11,15,20,0.95)";
+  ctx.beginPath(); ctx.roundRect(mx - tw / 2 - 10, my - 12, tw + 20, 24, 12); ctx.fill();
+  ctx.strokeStyle = "#8b9bb0"; ctx.lineWidth = 1; ctx.setLineDash([3, 3]); ctx.stroke(); ctx.setLineDash([]);
+  ctx.fillStyle = "#e6edf3"; ctx.textAlign = "center"; ctx.textBaseline = "middle";
+  ctx.fillText(txt, mx, my + 0.5);
+  ctx.textAlign = "start";
+  ctx.globalAlpha = 1;
+}
+
+const calloutEl = $("callout");
+/** Wide stages pin the callout in a reserved right-hand column; narrow ones float it by the node. */
+function calloutSide(w: number) { return callout && w >= 640 ? Math.min(190, w * 0.26) : 0; }
+function placeCallout(w: number, h: number) {
+  if (!callout || now < callout.at) { if (!calloutEl.hidden) calloutEl.hidden = true; return; }
+  const n = byId.get(callout.id);
+  if (!n) return;
+  if (calloutEl.hidden || calloutEl.dataset.id !== callout.id + callout.html.length) {
+    calloutEl.innerHTML = callout.html;
+    calloutEl.dataset.id = callout.id + callout.html.length;
+    calloutEl.hidden = false;
+  }
+  const sx = w / 2 + view.x + n.px * view.k, sy = h / 2 + view.y + n.py * view.k;
+  const cw = calloutEl.offsetWidth, ch = calloutEl.offsetHeight;
+  const side = calloutSide(w);
+  const card = document.getElementById("story");
+  const floor = card && !card.hidden && getComputedStyle(card).position === "absolute" ? h - card.offsetHeight - 66 : h - 10;
+  let x: number, y: number;
+  if (side) {
+    x = w - cw - 14;
+    y = Math.min(Math.max(56, sy - ch / 2), floor - ch);
+  } else {
+    x = Math.min(Math.max(10, sx - cw / 2), w - cw - 10);
+    y = sy + n.r * view.k + 18 + ch < h - 10 ? sy + n.r * view.k + 18 : Math.max(10, sy - n.r * view.k - 18 - ch);
+  }
+  calloutEl.style.transform = `translate(${x.toFixed(1)}px, ${y.toFixed(1)}px)`;
+  // leader line from the node to the card
+  const ex = side ? x : Math.min(Math.max(sx, x + 16), x + cw - 16), ey = side ? y + ch / 2 : (y > sy ? y : y + ch);
+  const t = clamp01((now - callout.at) / 500);
+  ctx.globalAlpha = 0.9 * t;
+  ctx.strokeStyle = HIDDEN_HOT;
+  ctx.lineWidth = 1.5;
+  ctx.setLineDash([]);
+  ctx.beginPath();
+  ctx.moveTo(sx, sy);
+  const mx = side ? sx + (ex - sx) * 0.6 : sx;
+  ctx.bezierCurveTo(mx, sy, mx, ey, sx + (ex - sx) * t, sy + (ey - sy) * t);
+  ctx.stroke();
+  ctx.fillStyle = HIDDEN_HOT;
+  ctx.beginPath(); ctx.arc(sx, sy, 3, 0, Math.PI * 2); ctx.fill();
+  ctx.globalAlpha = 1;
 }
 
 /** Animate the camera so that every node in `ids` (or the whole graph) is in view. */
@@ -402,21 +848,24 @@ function fit(ids: string[] | null, padIn: number) {
   // keep clear of the caption card (or the legend) along the bottom edge
   const legendOver = !!legend && !!legend.offsetParent && getComputedStyle(legend).position === "absolute";
   const bottom = overlay ? card.offsetHeight + 40 : legendOver ? legend.offsetHeight + 16 : 16;
+  const top = 46; // the stats badge
+  const side = calloutSide(w); // room on the right for a pinned callout card
   const labelRoom = Math.min(110, w * 0.18); // labels hang off the right of each node
-  const k = Math.min(2.6, Math.max(0.3, Math.min((w - 2 * pad - labelRoom) / Math.max(x1 - x0, 1), (h - 2 * pad - bottom) / Math.max(y1 - y0, 1))));
-  viewTarget = { k, x: -((x0 + x1) / 2) * k - labelRoom / 2, y: -((y0 + y1) / 2) * k - bottom / 2 };
+  const k = Math.min(2.6, Math.max(0.3, Math.min((w - 2 * pad - labelRoom - side) / Math.max(x1 - x0, 1), (h - 2 * pad - bottom - top) / Math.max(y1 - y0, 1))));
+  viewTarget = { k, x: -((x0 + x1) / 2) * k - (labelRoom + side) / 2, y: -((y0 + y1) / 2) * k - (bottom - top) / 2 };
 }
 
 function loop() {
   frame++;
   // keep the framing honest while the force layout is still moving
   if (!userMoved && lastFocus && alpha > 0.02 && frame % 10 === 0) fit(lastFocus.ids, lastFocus.pad);
-  if (viewTarget && reduceMotion.matches) { view = { ...viewTarget }; viewTarget = null; }
+  if (viewTarget && !motion()) { view = { ...viewTarget }; viewTarget = null; }
   if (viewTarget) {
-    const e = 0.12;
+    // critically-damped-ish glide: zoom slightly lags pan, which reads as a camera move
+    const e = 0.085;
     view.x += (viewTarget.x - view.x) * e;
     view.y += (viewTarget.y - view.y) * e;
-    view.k += (viewTarget.k - view.k) * e;
+    view.k *= Math.pow(viewTarget.k / view.k, 0.075);
     if (Math.abs(viewTarget.k - view.k) < 0.002 && Math.abs(viewTarget.x - view.x) < 0.5 && Math.abs(viewTarget.y - view.y) < 0.5) viewTarget = null;
   }
   tick();
@@ -450,7 +899,7 @@ function showTip(n: GNode | null, ev: Pt) {
   const m = n.meta as Record<string, unknown>;
   tooltip.innerHTML = n.kind === "file"
     ? `<div class="t">${esc(n.id)}</div><div class="m">${esc(String(m.crate))} · ${m.loc} loc · churn ${m.churn_count} · fan-in ${m.fan_in} · call-in ${m.call_in}</div>`
-    : `<div class="t">${esc(String(m.slot))} · ${m.closedAt ? "SUPERSEDED" : "ACTIVE"} · ${esc(String(m.severity))}</div><div>${esc(String(m.summary))}</div><div class="m">${esc(String(m.file))}</div>`;
+    : `<div class="t">${esc(String(m.slot))} · ${m.closedAt ? "SUPERSEDED" : "ACTIVE"} · ${esc(String(m.severity))}</div><div>${esc(String(m.summary))}</div><div class="m">${esc(String(m.file))}</div>${m.source ? `<div class="m">${fmt("source", m.source)}${Array.isArray(m.commits) ? " " + fmt("commits", m.commits) : ""}${m.author ? ` · ${esc(String(m.author))}` : ""}</div>` : ""}`;
   tooltip.hidden = false;
   const rect = canvas.getBoundingClientRect();
   const x = ev.clientX - rect.left, y = ev.clientY - rect.top;
@@ -461,7 +910,7 @@ function showTip(n: GNode | null, ev: Pt) {
 
 function clickNode(n: GNode | null, shift: boolean) {
   if (shift && n?.kind === "file") { addToChange(n.id); reviewChange(); return; }
-  if (!n) { highlight = null; highlightEdges = null; pulse = new Set(); return; }
+  if (!n) { highlight = null; setHot(null); pulse = new Set(); return; }
   if (n.kind === "file") {
     setPreset(null);
     runInEditor(`MATCH (f:File {path: '${n.id}'})
@@ -474,7 +923,7 @@ RETURN f.path AS file, f.churn_count AS churn, f.fan_in AS fan_in,
     const es = new Set<GEdge>();
     for (const e of edges) if (e.a === n || e.b === n) { nb.add(e.a.id); nb.add(e.b.id); es.add(e); }
     highlight = nb;
-    highlightEdges = es;
+    setHot(es);
     pulse = new Set([n.id]);
     focusOn(nb);
   }
@@ -586,10 +1035,33 @@ function cell(v: unknown): string {
     const segs = s.split("/");
     const dir = segs.length > 3 ? `${segs[1]}/…/` : segs.length === 3 ? `${segs[0]}/` : "";
     const base = segs.slice(-2).join("/");
-    return `<span class="path" title="${esc(s)}">${dir ? `<span class="dir">${esc(dir)}</span><wbr>` : ""}<span class="base">${esc(base)}</span></span>`;
+    const col = byId.get(s)?.color;
+    return `<span class="path" title="${esc(s)}">${col ? `<i class="cd" style="--c:${col}"></i>` : ""}${dir ? `<span class="dir">${esc(dir)}</span><wbr>` : ""}<span class="base">${esc(base)}</span></span>`;
   }
-  return esc(s);
+  // dotted identifiers (lesson slots) may break after a dot when space is tight
+  return breakIds && !s.includes(" ") && s.length > 14 ? esc(s).replace(/\.(?=[A-Za-z])/g, ".<wbr>") : esc(s);
 }
+
+const GH = "https://github.com/relatedb/relate/commit/";
+/** Column-aware formatting: provenance badges and commit shas for lessons mined from git. */
+function fmt(c: string, v: unknown): string {
+  if (c === "source" && typeof v === "string") {
+    return v === "git-mined" ? `<span class="badge MINED" title="Lesson mined from git history">⛏ mined from git</span>` : `<span class="badge SRC">${esc(v)}</span>`;
+  }
+  if (c === "commits" && Array.isArray(v)) {
+    const shas = v.filter((x): x is string => typeof x === "string" && /^[0-9a-f]{7,40}$/i.test(x));
+    if (!shas.length) return cell(v);
+    return `<span class="shas">${shas.slice(0, 6).map((x) => `<a class="sha" href="${GH}${esc(x)}" target="_blank" rel="noopener" title="${esc(x)}">${esc(x.slice(0, 7))}</a>`).join("")}${shas.length > 6 ? `<span class="nil">+${shas.length - 6}</span>` : ""}</span>`;
+  }
+  if (c === "status" && typeof v === "string") return `<span class="badge ${esc(v)}">${esc(v)}</span>`;
+  return cell(v);
+}
+
+/** Provenance columns only appear once the seed actually carries them. */
+/** Set while laying out a table that is too wide: lets dotted identifiers wrap after a dot. */
+let breakIds = false;
+
+const OPTIONAL_COLS = new Set(["source", "commits", "author"]);
 
 function isPresent(v: unknown) {
   return v !== null && v !== undefined && v !== "" && !(Array.isArray(v) && !v.some((x) => x !== null && x !== ""));
@@ -604,17 +1076,25 @@ function isLongText(v: unknown) {
 let lastResult: Result | null = null;
 let tableWidth = 0;
 
+let lastRender = { title: "", t: 0 };
 function render(r: Result) {
   lastResult = r;
+  // rapid re-renders of the same view (slider scrubbing) skip the row entrance animation
+  const t = performance.now(), title = titleEl.textContent ?? "";
+  resultsEl.classList.toggle("no-anim", title.slice(0, 12) === lastRender.title.slice(0, 12) && t - lastRender.t < 900);
+  lastRender = { title, t };
   resultsEl.scrollTop = 0;
   (resultsEl.closest(".panel") as HTMLElement | null)?.scrollTo({ top: 0 });
   if (r.error) {
     timingEl.className = "timing err";
     timingEl.textContent = "error";
+    resultMetaEl.innerHTML = `<span class="rm-err">query error</span>`;
     resultsEl.innerHTML = `<div class="error" role="alert">${esc(r.error)}</div>`;
     announce("result", `Query error: ${r.error.split("\n")[0]}`);
     return;
   }
+  resultMetaEl.innerHTML = `<span class="rm-rows"><b>${r.rows.length}</b> ${r.rows.length === 1 ? "row" : "rows"}</span><span class="rm-ms" title="wall-clock time of db.execute() in this tab">⚡ ${r.ms.toFixed(2)} ms in WASM</span>`;
+  resultMetaEl.classList.remove("flash"); void resultMetaEl.offsetWidth; resultMetaEl.classList.add("flash");
   timingEl.className = "timing";
   timingEl.textContent = `${r.rows.length} rows · ${r.ms.toFixed(2)} ms${r.engineMs !== undefined ? ` (engine ${r.engineMs.toFixed(2)} ms)` : ""}`;
   announce("result", `${titleEl.textContent?.replace(/^\P{L}+/u, "") ?? "Results"}: ${r.rows.length} ${r.rows.length === 1 ? "row" : "rows"} in ${r.ms.toFixed(1)} milliseconds`);
@@ -632,7 +1112,8 @@ function render(r: Result) {
  */
 function layoutTable(r: Result) {
   // `id` columns exist so the graph can highlight rows; they are noise in the table
-  const cols = r.columns.length > 1 ? r.columns.filter((c) => c !== "id") : r.columns;
+  const cols = (r.columns.length > 1 ? r.columns.filter((c) => c !== "id") : r.columns)
+    .filter((c) => !OPTIONAL_COLS.has(c) || r.rows.some((row) => isPresent(row[c])));
   let long = cols.filter((c) => r.rows.some((row) => isLongText(row[c])));
   let main = cols.filter((c) => !long.includes(c));
   if (!main.length) { main = cols; long = []; }
@@ -660,27 +1141,46 @@ function layoutTable(r: Result) {
     if (numeric(c)) meta.push(c); else meta.unshift(c);
     t = paint();
   }
+  // first let identifiers break at their dots, only then anywhere
+  if (t.offsetWidth > avail + 1) {
+    breakIds = true;
+    t = paint();
+    breakIds = false;
+    t.classList.add("loose");
+  }
   if (t.offsetWidth > avail + 1) t.classList.add("squeeze");
 }
 
-function tdHtml(c: string, v: unknown) {
-  if (c === "status" && typeof v === "string") return `<td class="nowrap"><span class="badge ${esc(v)}">${esc(v)}</span></td>`;
-  const cls = typeof v === "number" ? "num" : typeof v === "string" && v.length <= 28 && !v.includes(" ") && !CODE_PATH.test(v) ? "nowrap" : "";
-  return `<td${cls ? ` class="${cls}"` : ""}>${cell(v)}</td>`;
+function tdHtml(c: string, v: unknown, max?: number) {
+  if ((c === "status" || c === "source") && typeof v === "string") return `<td class="nowrap">${fmt(c, v)}</td>`;
+  if (typeof v === "number" && max && max > 0 && v >= 0) {
+    // the score column gets a small meter, scaled to the column max
+    return `<td class="num score"><span class="meter" aria-hidden="true"><i style="width:${Math.max(6, (v / max) * 100).toFixed(1)}%"></i></span>${cell(v)}</td>`;
+  }
+  const cls = typeof v === "number" ? "num" : typeof v === "string" && v.length <= 12 && v.includes(" ") ? "nowrap keep" : typeof v === "string" && v.length <= 28 && !v.includes(" ") && !CODE_PATH.test(v) ? "nowrap" : "";
+  return `<td${cls ? ` class="${cls}"` : ""}>${fmt(c, v)}</td>`;
 }
 
 function tableHtml(r: Result, main: string[], long: string[], meta: string[]) {
-  const head = main.map((c) => `<th scope="col">${esc(c).replace(/_/g, "_<wbr>")}</th>`).join("");
-  const body = r.rows.map((row) => {
-    const tds = main.map((c) => tdHtml(c, row[c])).join("");
+  const head = main.map((c) => `<th scope="col"${r.rows.every((row) => typeof row[c] === "number" || row[c] == null) ? ' class="num"' : ""}>${esc(c).replace(/_/g, "_<wbr>")}</th>`).join("");
+  const max: Record<string, number> = {};
+  for (const c of [...main].reverse()) {
+    const nums = r.rows.map((row) => row[c]).filter((v): v is number => typeof v === "number");
+    if (nums.length > 1 && nums.length === r.rows.length) { max[c] = Math.max(...nums); break; }
+  }
+  const body = r.rows.map((row, i) => {
+    const tds = main.map((c) => tdHtml(c, row[c], max[c])).join("");
     const longHtml = long.filter((c) => isPresent(row[c]))
-      .map((c) => `<div class="long"><span class="k">${esc(c.replace(/_/g, " "))}</span>${cell(row[c])}</div>`).join("");
+      .map((c) => `<div class="long"><span class="k">${esc(c.replace(/_/g, " "))}</span>${fmt(c, row[c])}</div>`).join("");
     const metaHtml = meta.filter((c) => isPresent(row[c]))
-      .map((c) => `<span class="kv"><span class="k">${esc(c.replace(/_/g, " "))}</span>${c === "status" ? `<span class="badge ${esc(String(row[c]))}">${esc(String(row[c]))}</span>` : cell(row[c])}</span>`).join("");
+      .map((c) => `<span class="kv"><span class="k">${esc(c.replace(/_/g, " "))}</span>${fmt(c, row[c])}</span>`).join("");
     const sub = longHtml || metaHtml
       ? `<tr class="sub"><td colspan="${main.length}">${longHtml}${metaHtml ? `<div class="meta">${metaHtml}</div>` : ""}</td></tr>`
       : "";
-    return `<tbody${sub ? ' class="has-sub"' : ""}><tr>${tds}</tr>${sub}</tbody>`;
+    // the file this row is about, so hovering the row rings it on the canvas
+    const node = Object.values(row).find((v): v is string => typeof v === "string" && byId.get(v)?.kind === "file");
+    const cls = [sub ? "has-sub" : "", row.status === "HIDDEN" ? "trap" : ""].filter(Boolean).join(" ");
+    return `<tbody${cls ? ` class="${cls}"` : ""} style="--i:${Math.min(i, 14)}"${node ? ` data-node="${esc(node)}"` : ""}><tr>${tds}</tr>${sub}</tbody>`;
   }).join("");
   return `<table><thead><tr>${head}</tr></thead>${body}</table>`;
 }
@@ -703,24 +1203,27 @@ function announce(channel: "story" | "result", msg: string) {
 /** Highlight every graph node whose id appears in the result rows. */
 function highlightFrom(r: Result, kinds?: GEdge["kind"][]) {
   pulse = new Set();
-  if (r.error || !r.rows.length) { highlight = null; highlightEdges = null; return; }
+  if (r.error || !r.rows.length) { highlight = null; setHot(null); return; }
   const ids = new Set<string>();
   const visit = (v: unknown) => {
     if (typeof v === "string" && byId.has(v)) ids.add(v);
     else if (Array.isArray(v)) v.forEach(visit);
   };
   r.rows.forEach((row) => Object.values(row).forEach(visit));
-  if (!ids.size) { highlight = null; highlightEdges = null; focusOn(null); return; }
+  if (!ids.size) { highlight = null; setHot(null); focusOn(null); return; }
   const es = new Set<GEdge>();
   for (const e of edges) {
     if (ids.has(e.a.id) && ids.has(e.b.id) && (!kinds || kinds.includes(e.kind))) es.add(e);
   }
   highlight = ids;
-  highlightEdges = es;
+  setHot(es);
   focusOn(ids);
 }
 
 function runInEditor(query: string, title: string, explain: string, kinds?: GEdge["kind"][], p: Record<string, unknown> = {}) {
+  callout = null;
+  gapHint = null;
+  soft = null;
   editor.value = query;
   params = p;
   titleEl.textContent = title;
@@ -735,7 +1238,10 @@ function setPreset(name: string | null) {
   document.querySelectorAll<HTMLButtonElement>("[data-preset]").forEach((b) => b.classList.toggle("active", b.dataset.preset === name));
 }
 
+function stopScrub() { if (asOfPlay.classList.contains("on")) setScrubbing(false); }
+
 function runPreset(name: string) {
+  stopScrub();
   const p = PRESETS[name];
   setPreset(name);
   believedAt = null;
@@ -745,7 +1251,7 @@ function runPreset(name: string) {
   if (name === "blast" && !r.error) highlight?.add(BLAST_TARGET);
   if (name === "blast" && highlight) {
     const t = byId.get(BLAST_TARGET)!;
-    highlightEdges = new Set(edges.filter((e) => (e.a === t || e.b === t) && highlight!.has(e.a.id) && highlight!.has(e.b.id)));
+    setHot(new Set(edges.filter((e) => (e.a === t || e.b === t) && highlight!.has(e.a.id) && highlight!.has(e.b.id))));
     pulse = new Set([BLAST_TARGET]);
     focusOn(highlight);
   }
@@ -756,11 +1262,44 @@ function runPreset(name: string) {
 const asOfInput = $<HTMLInputElement>("asof");
 const DAY0 = Date.UTC(2026, 10, 10); // 2026-11-10, a few days before the first lesson
 
+const dayOf = (iso: string) => Math.floor((Date.parse(iso.slice(0, 10)) - DAY0) / 86400000);
+
 function updateAsOfLabel() {
   const d = new Date(DAY0 + Number(asOfInput.value) * 86400000);
   asOf = d.toISOString().slice(0, 10);
   $("asof-label").textContent = Number(asOfInput.value) === Number(asOfInput.max) ? `${asOf} (now)` : asOf;
+  const cur = document.getElementById("spark-cur");
+  if (cur) {
+    const x = ((Number(asOfInput.value) + 0.5) / (Number(asOfInput.max) + 1)) * 320;
+    cur.setAttribute("transform", `translate(${x.toFixed(1)},0)`);
+    document.getElementById("spark-future")?.setAttribute("x", (x + 5).toFixed(1));
+  }
 }
+
+/** Lessons recorded / closed per day, straight from Cypher, drawn as a strip above the slider. */
+function buildSpark() {
+  const rec = must("MATCH (l:Lesson) RETURN toString(date(l.recordedAt)) AS day, count(*) AS n ORDER BY day").rows;
+  const clo = must("MATCH (l:Lesson) WHERE l.closedAt IS NOT NULL RETURN toString(date(l.closedAt)) AS day, count(*) AS n ORDER BY day").rows;
+  const days = Number(asOfInput.max) + 1, bw = 320 / days;
+  const max = Math.max(1, ...rec.map((r) => Number(r.n)));
+  const bars = rec.map((r) => {
+    const d = dayOf(String(r.day)), hgt = 4 + (Number(r.n) / max) * 18;
+    return d < 0 || d >= days ? "" : `<rect class="sp-rec" x="${(d * bw + 1.5).toFixed(1)}" y="${(26 - hgt).toFixed(1)}" width="${(bw - 3).toFixed(1)}" height="${hgt.toFixed(1)}" rx="1.5"><title>${r.day}: ${r.n} lesson(s) recorded</title></rect>`;
+  }).join("");
+  const closes = clo.map((r) => {
+    const d = dayOf(String(r.day));
+    return d < 0 || d >= days ? "" : `<rect class="sp-clo" x="${(d * bw + 1.5).toFixed(1)}" y="29" width="${(bw - 3).toFixed(1)}" height="${(3 + 4 * Number(r.n)).toFixed(1)}" rx="1.5"><title>${r.day}: ${r.n} belief(s) superseded</title></rect>`;
+  }).join("");
+  $("asof-spark").innerHTML = `<svg viewBox="0 0 320 42" preserveAspectRatio="none" aria-hidden="true">
+    <line class="sp-base" x1="0" x2="320" y1="27.5" y2="27.5"/>${bars}${closes}
+    <rect id="spark-future" class="sp-future" x="320" y="0" width="320" height="42"/>
+    <g id="spark-cur"><line class="sp-cur" x1="0" x2="0" y1="0" y2="42"/></g></svg>`;
+  updateAsOfLabel();
+}
+
+let ttPrev: { day: number; rows: Map<string, string> } | null = null;
+let ttLog: { day: string; kind: "new" | "gone" | "fix"; slot: string }[] = [];
+let lastBeliefCount = 0;
 
 function timeTravel() {
   updateAsOfLabel();
@@ -770,9 +1309,54 @@ WHERE l.recordedAt <= datetime($asOf)
   AND (l.closedAt IS NULL OR l.closedAt > datetime($asOf))
 RETURN l.slot AS slot, l.summary AS belief, f.path AS file, l.id AS lesson
 ORDER BY slot`;
-  const r = runInEditor(q, `🕰️ Beliefs as of ${asOf}`, `Bi-temporal <b>as-of</b> query: lessons recorded on or before <b>${asOf}</b> and not yet closed at that instant. Drag the slider to watch corrections replace earlier beliefs.`, ["applies"], { asOf: `${asOf}T23:59:59Z` });
+  const r = runInEditor(q, `🕰️ Beliefs as of ${asOf}`, `Bi-temporal <b>as-of</b> query: lessons recorded on or before <b>${asOf}</b> and not yet closed at that instant. Press ▶ or drag the slider to watch corrections replace earlier beliefs.`, ["applies"], { asOf: `${asOf}T23:59:59Z` });
   believedAt = new Set(r.rows.map((x) => String(x.lesson)));
-  $("asof-count").textContent = `${believedAt.size} beliefs`;
+  // keep the camera still while the month plays: frame every lesson that ever exists, not just today's
+  if (!userMoved) focusOn(seed.lessons.map((l) => l.id).concat(seed.lessons.map((l) => l.file)));
+  // what changed since the previous instant we looked at (both sides are real as-of query results)
+  const day = Number(asOfInput.value);
+  const rows = new Map(r.rows.map((x) => [String(x.lesson), String(x.slot)]));
+  if (!ttPrev || day < ttPrev.day) ttLog = [];
+  else if (day > ttPrev.day) {
+    const added = [...rows].filter(([id]) => !ttPrev!.rows.has(id));
+    const gone = [...ttPrev.rows].filter(([id]) => !rows.has(id));
+    for (const [, slot] of gone) ttLog.unshift({ day: asOf!, kind: added.some(([, s]) => s === slot) ? "fix" : "gone", slot });
+    for (const [, slot] of added) if (!gone.some(([, s]) => s === slot)) ttLog.unshift({ day: asOf!, kind: "new", slot });
+    ttLog = ttLog.slice(0, 4);
+  }
+  ttPrev = { day, rows };
+  if (ttLog.length) {
+    const label = { new: "learned", gone: "closed", fix: "corrected" };
+    explainEl.insertAdjacentHTML("beforeend", `<div class="tt-feed" aria-hidden="true">${ttLog.map((e, i) => `<span class="ev ${e.kind}${i === 0 ? " fresh" : ""}"><i>${e.day.slice(5)}</i>${label[e.kind]} <b>${esc(e.slot)}</b></span>`).join("")}</div>`);
+  }
+  const countEl = $("asof-count");
+  countEl.textContent = `${believedAt.size} beliefs`;
+  if (believedAt.size !== lastBeliefCount) { countEl.classList.remove("bump"); void countEl.offsetWidth; countEl.classList.add("bump"); }
+  lastBeliefCount = believedAt.size;
+}
+
+let scrubTimer: number | undefined;
+const asOfPlay = $<HTMLButtonElement>("asof-play");
+function setScrubbing(on: boolean) {
+  window.clearTimeout(scrubTimer);
+  asOfPlay.classList.toggle("on", on);
+  asOfPlay.setAttribute("aria-pressed", String(on));
+  asOfPlay.innerHTML = on ? '<span aria-hidden="true">❚❚</span>' : '<span aria-hidden="true">▶</span>';
+  asOfPlay.setAttribute("aria-label", on ? "Pause time travel" : "Play time travel through the month");
+}
+/** Auto-scrub the as-of date one day at a time (the ▶ next to the slider, and story step 6). */
+function scrub(fromStart: boolean, stepMs = 260, guard: () => boolean = () => true) {
+  if (fromStart || Number(asOfInput.value) >= Number(asOfInput.max)) { asOfInput.value = "0"; ttPrev = null; }
+  setScrubbing(true);
+  timeTravel();
+  const stepDay = () => {
+    if (!guard()) { setScrubbing(false); return; }
+    asOfInput.value = String(Number(asOfInput.value) + 1);
+    timeTravel();
+    if (Number(asOfInput.value) < Number(asOfInput.max)) scrubTimer = window.setTimeout(stepDay, stepMs);
+    else setScrubbing(false);
+  };
+  scrubTimer = window.setTimeout(stepDay, stepMs * 2);
 }
 
 // ------------------------------------------------------------------ review a change
@@ -803,13 +1387,14 @@ function addToChange(path: string) {
 
 function reviewChange() {
   if (!changeSet.length) return;
+  stopScrub();
   setPreset(null);
   const r = runInEditor(REVIEW_QUERY, "🧾 What did this change forget?",
     `Co-change partners of your <b>${changeSet.length}</b> changed file(s) that are <b>not</b> in the change. <b>HIDDEN</b> ones have no IMPORTS or CALLS to any changed file: no compiler or static analysis will point you to them. Same check as <code>repocortex query review</code> and the MCP tool <code>review_changes</code>.`,
     ["cochange", "applies"], { changed: changeSet });
   if (!r.error) {
     changeSet.forEach((p) => highlight?.add(p));
-    highlightEdges = new Set(edges.filter((e) => highlight!.has(e.a.id) && highlight!.has(e.b.id) && (e.kind === "applies" || changeSet.includes(e.a.id) || changeSet.includes(e.b.id))));
+    setHot(new Set(edges.filter((e) => highlight!.has(e.a.id) && highlight!.has(e.b.id) && (e.kind === "applies" || changeSet.includes(e.a.id) || changeSet.includes(e.b.id)))));
     pulse = new Set(r.rows.filter((x) => x.status === "HIDDEN").map((x) => String(x.forgot)));
     focusOn(highlight!);
   }
@@ -823,9 +1408,50 @@ interface Step { title: string; text: string; ms: number; run: (token: number) =
 const TRAP_QUERY = `MATCH (t:File {path: $target})-[r:CO_CHANGED_WITH]-(o:File)
 WHERE r.hidden
 OPTIONAL MATCH (l:Lesson)-[:APPLIES_TO]->(o) WHERE l.closedAt IS NULL
-RETURN o.path AS hidden_trap, l.summary AS agent_warning,
+RETURN o.path AS hidden_trap, r.count AS commits, l.summary AS agent_warning,
        l.id AS id
 ORDER BY r.confidence DESC, r.count DESC`;
+
+/**
+ * The hidden-trap "moment": first what the import graph sees around the target,
+ * then the invisible co-change coupling ignites, then a callout pins the evidence.
+ * Everything drawn comes from the TRAP_QUERY result and the hydrated graph.
+ */
+function revealTraps(tok: number) {
+  setPreset(null);
+  const r = runInEditor(TRAP_QUERY, "🪤 Hidden traps around plan_node/mod.rs", "Co-change edges with <b>no IMPORTS and no CALLS</b> behind them (checked on the full 159k-edge graph and stored on the edge as <code>r.hidden</code>), joined to active agent lessons on the far side.", ["cochange", "applies"], { target: BLAST_TARGET });
+  if (r.error || !highlight) return;
+  const t = byId.get(BLAST_TARGET)!;
+  const traps = new Set(r.rows.map((x) => String(x.hidden_trap)));
+  const imp = edges.filter((e) => e.kind === "imports" && (e.a === t || e.b === t));
+  const impNb = imp.map((e) => (e.a === t ? e.b.id : e.a.id)).filter((id) => !traps.has(id));
+  highlight.add(BLAST_TARGET);
+  impNb.forEach((id) => highlight!.add(id));
+  const trapEdges = edges.filter((e) => e.kind === "cochange" && e.hidden && (e.a === t || e.b === t) && traps.has(e.a === t ? e.b.id : e.a.id));
+  const applies = edges.filter((e) => e.kind === "applies" && highlight!.has(e.a.id) && highlight!.has(e.b.id));
+  const REVEAL = motion() ? 2300 : 0;
+  setHot(new Set([...imp, ...trapEdges, ...applies]), (e) => (e.kind === "imports" ? 0 : e.kind === "cochange" ? REVEAL : REVEAL + 900));
+  pulse = new Set([BLAST_TARGET]);
+  const wire = r.rows.find((x) => String(x.hidden_trap).endsWith("/plan_wire.rs")) ?? r.rows[0];
+  const at = performance.now();
+  gapHint = { a: BLAST_TARGET, b: String(wire.hidden_trap), until: at + REVEAL };
+  const ignite = () => {
+    if (tok !== storyToken) return;
+    soft = new Set(impNb); // the import neighbourhood steps back; the traps step forward
+    pulse = new Set(r.rows.filter((x) => x.id).map((x) => String(x.hidden_trap)));
+  };
+  if (REVEAL) window.setTimeout(ignite, REVEAL); else ignite();
+  const warn = wire.agent_warning ? String(wire.agent_warning) : "";
+  callout = {
+    id: String(wire.hidden_trap),
+    at: REVEAL ? at + REVEAL + 900 : at,
+    html: `<div class="co-k">Hidden trap · invisible to static analysis</div>
+      <div class="co-t">${esc(String(wire.hidden_trap).split("/").pop()!)} <span aria-hidden="true">⇄</span> ${esc(BLAST_TARGET.split("/").slice(-2).join("/"))}</div>
+      <div class="co-stats"><span><b>${esc(String(wire.commits))}</b> commits together</span><span><b>0</b> IMPORTS</span><span><b>0</b> CALLS</span></div>
+      ${warn ? `<div class="co-w"><span class="co-wk">⚠ agent warning</span> ${esc(warn.length > 150 ? warn.slice(0, 147) + "…" : warn)}</div>` : ""}`,
+  };
+  focusOn(highlight);
+}
 
 const RECALL_QUERY = `MATCH (l:Lesson)
 SEARCH l IN (VECTOR INDEX lesson_embedding FOR vector($q, 256, FLOAT32)
@@ -838,6 +1464,7 @@ ORDER BY score DESC`;
 const RECALL_TEXT = "is it safe to delete WAL files to save space?";
 
 function recall(text: string) {
+  stopScrub();
   setPreset(null);
   return runInEditor(RECALL_QUERY, "🔎 Semantic recall (active lessons only)", `<code>$q</code> = 256-dim embedding of “${esc(text)}”, computed in your browser by the same pure embedder as the Rust CLI. Superseded lessons are filtered <b>inside</b> the vector index scan (<code>WITH [l.closedAt]</code>).`, ["applies"], { q: embed(text) });
 }
@@ -855,7 +1482,7 @@ const STEPS: Step[] = [
     title: "relatedb/relate, as one living graph",
     text: "RepoCortex parsed every file, symbol, call and commit of <b>relatedb/relate</b> into a single 24 MB Relate file: <b>46k nodes, 159k edges</b> from 1,479 commits. What you see is its riskiest slice, running <b>inside your browser</b> on Relate WebAssembly. Every panel is a real Cypher query.",
     ms: 8000,
-    run: () => { setPreset(null); believedAt = null; highlight = null; highlightEdges = null; pulse = new Set(); focusOn(null, 40); },
+    run: () => { setPreset(null); believedAt = null; highlight = null; setHot(null); pulse = new Set(); focusOn(null, 40); },
   },
   {
     title: "Where will the next change hurt?",
@@ -872,18 +1499,8 @@ const STEPS: Step[] = [
   {
     title: "…but the import graph lies",
     text: "<b>plan_wire.rs</b> and <b>plan_keys.rs</b> live in another crate (relate-model) and neither is imported or called by plan_node/mod.rs, yet <b>13 commits</b> had to change both: they decode the plan it produces. Static analysis can't see this trap. An agent already got burned here, and its warning surfaces <b>before</b> the edit.",
-    ms: 9500,
-    run: () => {
-      setPreset(null);
-      const r = runInEditor(TRAP_QUERY, "🪤 Hidden traps around plan_node/mod.rs", "Co-change edges with <b>no IMPORTS and no CALLS</b> behind them (checked on the full 159k-edge graph and stored on the edge as <code>r.hidden</code>), joined to active agent lessons on the far side.", ["cochange", "applies"], { target: BLAST_TARGET });
-      if (!r.error) {
-        highlight?.add(BLAST_TARGET);
-        const t = byId.get(BLAST_TARGET)!;
-        highlightEdges = new Set(edges.filter((e) => highlight!.has(e.a.id) && highlight!.has(e.b.id) && (e.a === t || e.b === t || e.kind === "applies")));
-        pulse = new Set(r.rows.filter((x) => x.id).map((x) => String(x.hidden_trap)));
-        focusOn(highlight!);
-      }
-    },
+    ms: 11500,
+    run: (tok) => revealTraps(tok),
   },
   {
     title: "Before committing: what did I forget?",
@@ -895,20 +1512,7 @@ const STEPS: Step[] = [
     title: "Memory that knows when it was wrong",
     text: "Each lesson has <b>valid time</b> and <b>transaction time</b>. Replaying the last month: watch corrections <b>close</b> old beliefs and link <code>SUPERSEDES</code>, atomically, in one transaction.",
     ms: 10000,
-    run: (tok) => {
-      asOfInput.value = "0";
-      timeTravel();
-      focusOn(seed.lessons.map((l) => l.id).concat(seed.lessons.map((l) => l.file)));
-      let d = 0;
-      const stepDay = () => {
-        if (tok !== storyToken) return;
-        d += 1;
-        asOfInput.value = String(d);
-        timeTravel();
-        if (d < Number(asOfInput.max)) window.setTimeout(stepDay, 210);
-      };
-      window.setTimeout(stepDay, 600);
-    },
+    run: (tok) => scrub(true, 210, () => tok === storyToken),
   },
   {
     title: "Ask in plain English",
@@ -923,7 +1527,7 @@ const STEPS: Step[] = [
   },
   {
     title: "Your turn",
-    text: "Full audit trail of what every agent believed, and who corrected it. The same graph powers an <b>MCP server</b> and a <b>Claude Code hook</b> that warns before every edit. Backtested on Relate's last 60 commits, it finds the file you forgot <b>1.57×</b> as often as the import graph. Now edit the Cypher, click a file, or drag the slider.",
+    text: "Full audit trail of what every agent believed and who corrected it, including <b>106 lessons mined from Relate's own reverts and fix-ups</b>, each linked to its commits. The same graph powers an <b>MCP server</b> and a <b>Claude Code hook</b> that warns before every edit. Backtested on Relate's last 60 commits, its learned ranker puts the file you forgot in the top 5 <b>47%</b> of the time, <b>2.16×</b> the import graph. Now edit the Cypher, click a file, or drag the slider.",
     ms: 0,
     run: () => runPreset("lessons"),
   },
@@ -936,7 +1540,7 @@ function renderStory() {
   storyEl.innerHTML = `<div class="story-head"><span class="story-n">${storyIdx + 1} / ${STEPS.length}</span>
     <span class="story-ctl"><button data-s="prev" title="Back (←)" aria-label="Previous step"${storyIdx === 0 ? " disabled" : ""}>◀</button><button data-s="pause" title="${storyPaused ? "Resume" : "Pause"}" aria-label="${storyPaused ? "Resume story" : "Pause story"}" aria-pressed="${storyPaused}">${storyPaused ? "▶" : "❚❚"}</button><button data-s="next" title="Next (→)" aria-label="Next step"${storyIdx === STEPS.length - 1 ? " disabled" : ""}>▶▶</button><button data-s="close" title="Close (Esc)" aria-label="Close story">✕</button></span></div>
     <h3>${s.title}</h3><p>${s.text}</p>
-    <div class="story-bar"><i style="animation-duration:${s.ms}ms;${storyPaused || !s.ms ? "animation-play-state:paused;" : ""}${s.ms ? "" : "width:100%;animation:none"}"></i></div>`;
+    <div class="story-bar" aria-hidden="true">${STEPS.map((_, j) => j < storyIdx ? '<span class="done"></span>' : j > storyIdx ? "<span></span>" : `<span class="cur"><i style="animation-duration:${s.ms}ms;${storyPaused || !s.ms ? "animation-play-state:paused;" : ""}${s.ms ? "" : "width:100%;animation:none"}"></i></span>`).join("")}</div>`;
   storyEl.querySelectorAll<HTMLButtonElement>("[data-s]").forEach((b) => b.addEventListener("click", () => {
     const a = b.dataset.s;
     storyFocus = a ?? null;
@@ -963,12 +1567,54 @@ function goStep(i: number, rerun = true) {
   if (!storyPaused && s.ms && i < STEPS.length - 1) storyTimer = window.setTimeout(() => goStep(i + 1), s.ms);
 }
 
-function playStory() { storyPaused = false; goStep(0); }
+function playStory() { hideHero(); storyPaused = false; goStep(0); }
 function stopStory() {
   const had = storyEl.contains(document.activeElement);
   window.clearTimeout(storyTimer); storyToken++; storyIdx = -1; renderStory();
   if (had) $("play").focus();
   if (lastFocus && !userMoved) fit(lastFocus.ids, lastFocus.pad); // card gone: reclaim the space
+}
+
+// ------------------------------------------------------------------ opening
+
+const HERO_MS = 4400;
+const heroEl = $("hero");
+let heroTimer: number | undefined;
+
+/** Title card over the assembling graph: the real store numbers tick up, then it gets out of the way. */
+function showHero(fs: Seed["meta"]["full_store"]) {
+  const commits = fs.labels.find((l) => l.label === "Commit")?.count;
+  heroEl.querySelector<HTMLElement>("[data-k=nodes]")!.dataset.count = String(fs.nodes);
+  heroEl.querySelector<HTMLElement>("[data-k=edges]")!.dataset.count = String(fs.edges);
+  const c = heroEl.querySelector<HTMLElement>("[data-k=commits]")!;
+  if (commits) c.dataset.count = String(commits); else c.parentElement!.remove();
+  heroEl.hidden = false;
+  heroUp = true;
+  countUp(heroEl, 1700, 350);
+  heroTimer = window.setTimeout(hideHero, motion() ? HERO_MS : 2600);
+}
+function hideHero() {
+  window.clearTimeout(heroTimer);
+  if (heroEl.hidden || heroEl.classList.contains("out")) return;
+  heroUp = false;
+  heroEl.classList.add("out");
+  window.setTimeout(() => { heroEl.hidden = true; }, motion() ? 650 : 0);
+}
+
+/** Tick every `[data-count]` inside `root` from 0 to its value. */
+function countUp(root: HTMLElement, ms = 1400, delay = 0) {
+  const els = [...root.querySelectorAll<HTMLElement>("[data-count]")];
+  const fmtN = (v: number) => Math.round(v).toLocaleString("en-US");
+  if (!motion()) { els.forEach((e) => (e.textContent = fmtN(Number(e.dataset.count)))); return; }
+  els.forEach((e) => (e.textContent = "0"));
+  const t0 = performance.now() + delay;
+  const step = () => {
+    const t = clamp01((performance.now() - t0) / ms);
+    const k = 1 - Math.pow(1 - t, 4);
+    els.forEach((e) => (e.textContent = fmtN(Number(e.dataset.count) * k)));
+    if (t < 1) requestAnimationFrame(step);
+  };
+  requestAnimationFrame(step);
 }
 
 // ------------------------------------------------------------------ boot
@@ -986,14 +1632,21 @@ async function main() {
     bootEl.textContent = `WASM ready · ${tInit.toFixed(0)} ms init · ${tHydrate.toFixed(0)} ms hydrate`;
     bootEl.className = "boot ok";
     const fs = seed.meta.full_store;
-    statsEl.innerHTML = `in-browser graph: <b>${nodesN}</b> nodes · <b>${edgesN}</b> edges<br/>full <code>data/relate-repo.rl</code>: <b>${fs.nodes.toLocaleString()}</b> nodes · <b>${fs.edges.toLocaleString()}</b> edges`;
+    statsEl.innerHTML = `<span class="st-live"><i aria-hidden="true"></i>live in this tab</span> <b data-count="${nodesN}">${nodesN}</b> nodes · <b data-count="${edgesN}">${edgesN}</b> edges<br/><span class="st-full">full <code>data/relate-repo.rl</code>: <b data-count="${fs.nodes}">${fs.nodes.toLocaleString()}</b> nodes · <b data-count="${fs.edges}">${fs.edges.toLocaleString()}</b> edges</span>`;
     buildGraph();
     // settle most of the layout before the first frame, so the first view is already framed
-    for (let i = 0; i < (reduceMotion.matches ? 420 : 160); i++) tick();
+    for (let i = 0; i < (reduceMotion.matches ? 420 : 200); i++) tick();
     wireCanvas();
+    buildSpark();
+    armIntro();
+    showHero(fs);
+    countUp(statsEl);
     loop();
     document.querySelectorAll<HTMLButtonElement>("[data-preset]").forEach((b) => b.addEventListener("click", () => runPreset(b.dataset.preset!)));
-    asOfInput.addEventListener("input", timeTravel);
+    asOfInput.addEventListener("input", () => { stopScrub(); timeTravel(); });
+    asOfPlay.addEventListener("click", () => { if (asOfPlay.classList.contains("on")) setScrubbing(false); else { hideHero(); scrub(false); } });
+    resultsEl.addEventListener("mouseover", (e) => { rowHover = (e.target as HTMLElement).closest<HTMLElement>("tbody[data-node]")?.dataset.node ?? null; });
+    resultsEl.addEventListener("mouseleave", () => { rowHover = null; });
     updateAsOfLabel();
     $("run").addEventListener("click", () => {
       setPreset(null);
@@ -1047,7 +1700,9 @@ async function main() {
     };
     helpBtn.addEventListener("click", (e) => { e.stopPropagation(); setHelp(help.hidden); });
     document.addEventListener("click", (e) => { if (!help.hidden && !help.contains(e.target as Node)) setHelp(false); });
+    document.addEventListener("pointerdown", () => hideHero(), { once: true });
     document.addEventListener("keydown", (e) => {
+      hideHero();
       const typing = !!(e.target as HTMLElement).closest("textarea, input");
       if (e.key === "Escape" && !help.hidden) { setHelp(false); helpBtn.focus(); return; }
       if (typing) return;
@@ -1066,7 +1721,7 @@ async function main() {
       });
     }).observe(resultsEl);
     runPreset("lessons");
-    if (new URLSearchParams(location.search).has("story")) window.setTimeout(playStory, 1200);
+    if (new URLSearchParams(location.search).has("story")) window.setTimeout(() => { if (storyIdx < 0) playStory(); }, motion() ? HERO_MS + 200 : 1200);
     else $("play").classList.add("glow");
   } catch (e) {
     bootEl.textContent = "boot failed";

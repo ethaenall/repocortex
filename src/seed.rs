@@ -7,8 +7,10 @@
 //! so the store holds both the active memory and its bi-temporal audit trail.
 //!
 //! These are demo memories written by RepoCortex, not statements from the
-//! Relate maintainers. Every write goes through `memory::record_lesson`, the
-//! same transactional path the MCP `record_lesson` tool uses.
+//! Relate maintainers, and are stored with `source: "seed"`; the lessons
+//! grounded in Relate's real history come from [`crate::mine`]. Every write
+//! goes through `memory::record_with_provenance`, the same transactional
+//! path (and supersession) the MCP `record_lesson` tool uses.
 
 use anyhow::Result;
 use relate::Connection;
@@ -16,6 +18,9 @@ use serde_json::{json, Value as Json};
 
 use crate::db;
 use crate::memory::{self, LessonInput};
+
+/// `Lesson.source` of the hand-written demo memories (mined ones are `git-mined`).
+pub const SOURCE: &str = "seed";
 
 struct Seed {
     n: u32,
@@ -83,6 +88,8 @@ const SEEDS: &[Seed] = &[
 pub fn seed(conn: &mut Connection) -> Result<Json> {
     let existing = db::scalar_i64(conn, "MATCH (l:Lesson) WHERE l.id STARTS WITH 'seed-' RETURN count(l)")?;
     if existing > 0 {
+        // stores seeded before lessons carried a `source` get it backfilled
+        conn.query("MATCH (l:Lesson) WHERE l.id STARTS WITH 'seed-' AND (l.source IS NULL OR l.source <> 'seed') SET l.source = 'seed'")?;
         return Ok(json!({"status": "already seeded", "seed_lessons": existing}));
     }
     let mut written = Vec::new();
@@ -101,7 +108,8 @@ pub fn seed(conn: &mut Connection) -> Result<Json> {
             episode_id: Some(format!("seed-episode-{:02}", sd.n)),
             symbol: sd.symbol.map(String::from),
         };
-        let r = memory::record_lesson(conn, &input)?;
+        let prov = memory::Provenance { source: SOURCE.into(), ..Default::default() };
+        let r = memory::record_with_provenance(conn, &input, &prov)?;
         written.push(json!({"lesson": r.lesson_id, "file": sd.file, "slot": sd.slot, "supersedes": r.superseded}));
     }
     let active = db::scalar_i64(conn, "MATCH (l:Lesson) WHERE l.closedAt IS NULL RETURN count(l)")?;

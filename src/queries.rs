@@ -185,6 +185,34 @@ pub fn blast_radius(conn: &mut Connection, target: &str, depth: u32) -> Result<J
 /// nothing; 0.35 on the cosine scale would drop legitimate answers (0.335).
 pub const MIN_SCORE: f64 = 0.575;
 
+/// Below this vector score a recall hit must also share a term with the
+/// query (same word, or the same first four letters: `hangs` ~ `hang`).
+///
+/// The hashed 256-dim embedder has a noise floor: with ~120 lessons in the
+/// store, the best hit for an off-topic query ("how to bake sourdough bread")
+/// reaches 0.61 through 3-gram bucket collisions alone. A lexical check on
+/// those mid-score hits removes the collisions without touching real
+/// answers, which always name the thing they are about. Applies with the
+/// default floor only: an explicit `min_score` ranks by vector score alone.
+pub const LEXICAL_GATE_BELOW: f64 = 0.66;
+
+fn shares_term(q_terms: &[String], hit: &Json) -> bool {
+    if q_terms.is_empty() {
+        return true;
+    }
+    let text = format!(
+        "{} {} {} {}",
+        hit["summary"].as_str().unwrap_or(""),
+        hit["slot"].as_str().unwrap_or(""),
+        hit["error_type"].as_str().unwrap_or(""),
+        hit["file"].as_str().unwrap_or("")
+    );
+    let terms: std::collections::HashSet<String> = embed::tokenize(&text).into_iter().collect();
+    let stem = |t: &str| t.chars().take(4).collect::<String>();
+    let stems: std::collections::HashSet<String> = terms.iter().filter(|t| t.chars().count() >= 4).map(|t| stem(t)).collect();
+    q_terms.iter().any(|q| terms.contains(q) || (q.chars().count() >= 4 && stems.contains(&stem(q))))
+}
+
 /// Queries shorter than this (after trimming) are refused by recall.
 pub const MIN_QUERY_CHARS: usize = 3;
 
@@ -224,7 +252,8 @@ pub fn recall_lessons(conn: &mut Connection, query: &str, target_file: Option<&s
 ///   indexed `closedAt` column with simple comparisons), so the scan runs
 ///   unfiltered with k = every lesson in the store (exact, up to 5000) and
 ///   the transaction-time filter is applied in Cypher right after `SEARCH`.
-/// * `min_score = None` uses [`MIN_SCORE`].
+/// * `min_score = None` uses [`MIN_SCORE`] plus the [`LEXICAL_GATE_BELOW`]
+///   term check; an explicit floor ranks by vector score alone.
 pub fn recall_lessons_as_of(
     conn: &mut Connection,
     query: &str,
@@ -235,6 +264,8 @@ pub fn recall_lessons_as_of(
 ) -> Result<Json> {
     let t = Instant::now();
     let limit = limit.clamp(1, 50);
+    // an explicit floor means "rank by vector score only": no lexical gate
+    let gate = min_score.is_none();
     let min_score = min_score.unwrap_or(MIN_SCORE);
     let trimmed = query.trim();
     if trimmed.chars().count() < MIN_QUERY_CHARS {
@@ -250,7 +281,9 @@ pub fn recall_lessons_as_of(
          OPTIONAL MATCH (l)-[:FROM]->(e:Episode) \
          RETURN l.id AS id, l.slot AS slot, l.summary AS summary, l.severity AS severity, \
                 l.error_type AS error_type, f.path AS file, e.agent_id AS agent, \
-                toString(l.recordedAt) AS recordedAt, toString(l.closedAt) AS closedAt, score \
+                toString(l.recordedAt) AS recordedAt, toString(l.closedAt) AS closedAt, \
+                coalesce(l.source, 'agent') AS source, l.kind AS kind, l.commits AS commits, \
+                l.commit_dates AS commit_dates, l.authors AS authors, score \
          ORDER BY score DESC";
     let hits = match &as_of {
         None => db::rows(
@@ -283,9 +316,13 @@ pub fn recall_lessons_as_of(
             )?
         }
     };
+    let q_terms: Vec<String> = embed::tokenize(trimmed).into_iter().filter(|t| t.chars().count() >= 3).collect();
     let mut out = Vec::new();
     for mut h in hits {
         let score = h["score"].as_f64().unwrap_or(0.0);
+        if gate && score < LEXICAL_GATE_BELOW && !shares_term(&q_terms, &h) {
+            continue;
+        }
         let mut hops: Option<i64> = None;
         if let Some(tf) = target_file.as_deref() {
             let file = h["file"].as_str().unwrap_or_default().to_string();
@@ -305,6 +342,13 @@ pub fn recall_lessons_as_of(
             Some(h) => 0.12 / (1.0 + h as f64),
             None => 0.0,
         };
+        if let Some(o) = h.as_object_mut() {
+            for k in ["kind", "commits", "commit_dates", "authors"] {
+                if o.get(k).is_some_and(Json::is_null) {
+                    o.remove(k);
+                }
+            }
+        }
         h["graph_hops"] = json!(hops);
         h["final_score"] = json!(((score + boost) * 1e4).round() / 1e4);
         if as_of.is_none() {
@@ -478,7 +522,9 @@ fn history_at(conn: &mut Connection, path: &str, at: &str) -> Result<Json> {
                 toString(l.recordedAt) AS recordedAt, \
                 CASE WHEN closed_then THEN toString(l.closedAt) END AS closedAt, \
                 NOT closed_then AS active, l.closedAt IS NULL AS active_now, \
-                old.id AS supersedes, newer_id AS superseded_by \
+                old.id AS supersedes, newer_id AS superseded_by, \
+                coalesce(l.source, 'agent') AS source, l.kind AS kind, l.commits AS commits, \
+                l.commit_dates AS commit_dates, l.authors AS authors \
          ORDER BY slot, l.recordedAt DESC",
         params(vec![("path", s(path)), ("at", s(at))]),
     )?;

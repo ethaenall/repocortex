@@ -5,7 +5,7 @@ use anyhow::Result;
 use clap::{Parser, Subcommand};
 use serde_json::{json, Value as Json};
 
-use repocortex::{db, export, indexer, mcp, memory, queries, render, review, seed, swarm};
+use repocortex::{db, export, indexer, mcp, memory, mine, queries, render, review, seed, swarm};
 
 const DEFAULT_DB: &str = "data/relate-repo.rl";
 
@@ -47,6 +47,20 @@ enum Cmd {
     SeedMemory {
         #[arg(long, default_value = DEFAULT_DB)]
         db: String,
+    },
+    /// Mine real lessons (reverts, fix-ups, missed partners, churn, tickets)
+    /// from the repository's git history, with commit provenance. Idempotent
+    Mine {
+        /// The indexed repository (a git clone)
+        #[arg(long)]
+        repo: PathBuf,
+        #[arg(long, default_value = DEFAULT_DB)]
+        db: String,
+        /// Print what would be written, write nothing
+        #[arg(long)]
+        dry_run: bool,
+        #[arg(long, default_value_t = 5000)]
+        max_commits: usize,
     },
     /// Run one of the core queries
     Query {
@@ -188,6 +202,9 @@ enum Query {
         /// Skip the newest N eligible commits (e.g. 60 = the tuning window)
         #[arg(long, default_value_t = 0)]
         skip: usize,
+        /// Refit the ranker weights on the fit windows (commits 61-300 from newest) instead
+        #[arg(long)]
+        fit: bool,
     },
 }
 
@@ -237,6 +254,24 @@ fn main() -> Result<()> {
             }
             print(&out);
         }
+        Cmd::Mine { repo, db: path, dry_run, max_commits } => {
+            let opts = mine::MineOptions { dry_run, max_commits, ..Default::default() };
+            let database = if dry_run { db::open_read_only(&path)? } else { db::open(&path)? };
+            let mut c = database.connect()?;
+            if !dry_run {
+                db::init_schema(&mut c)?;
+            }
+            let out = mine::mine(&mut c, &repo, &opts)?;
+            drop(c);
+            if !dry_run {
+                database.checkpoint()?;
+                drop(database);
+                if path.ends_with(".rl") {
+                    db::compact(&path)?;
+                }
+            }
+            print(&out);
+        }
         Cmd::Query { db: path, json, q } => {
             let kind = match &q {
                 Query::Stats => "stats", Query::BlastRadius { .. } => "blast", Query::Recall { .. } => "recall",
@@ -267,7 +302,7 @@ fn main() -> Result<()> {
                     let files = if files.is_empty() { git_changed(&repo, git.as_deref())? } else { files };
                     review::review(&mut c, &files)?
                 }
-                Query::Backtest { commits, k, skip } => review::backtest(&mut c, commits, k, skip)?,
+                Query::Backtest { commits, k, skip, fit } => if fit { review::fit(&mut c, commits, 1e-2)? } else { review::backtest(&mut c, commits, k, skip)? },
                 Query::Cypher { statement } => {
                     let t = std::time::Instant::now();
                     let rows = db::rows(&mut c, &statement, Default::default())?;

@@ -18,7 +18,7 @@
   <body>
     <header class="top">
       <div class="brand">
-        <span class="logo" aria-hidden="true"></span>
+        <span class="logo" aria-hidden="true"><i></i><i></i><i></i></span>
         <div>
           <h1>RepoCortex</h1>
           <p class="tag">relatedb/relate · codebase topology + bi-temporal agent memory · live Cypher in <code>@relate/relate-wasm</code></p>
@@ -49,16 +49,20 @@
         <section>
           <h2>Presets <span class="hint">real Cypher, executed in WASM</span></h2>
           <div class="presets">
-            <button data-preset="blast">💥 Blast Radius (query-plan producer)</button>
-            <button data-preset="traps">🪤 Hidden Co-Change Traps</button>
-            <button data-preset="hotspots">🔥 Risk Hotspots</button>
-            <button data-preset="lessons">🧠 Bi-Temporal Agent Lessons</button>
+            <button data-preset="blast"><span class="pi" aria-hidden="true">💥</span><span class="pt">Blast Radius <small>IMPORTS ∪ CALLS ∪ co-change of plan_node/mod.rs</small></span></button>
+            <button data-preset="traps"><span class="pi" aria-hidden="true">🪤</span><span class="pt">Hidden Co-Change Traps <small>git couples them, code doesn't</small></span></button>
+            <button data-preset="hotspots"><span class="pi" aria-hidden="true">🔥</span><span class="pt">Risk Hotspots <small>churn · fan-in · calls · lessons</small></span></button>
+            <button data-preset="lessons"><span class="pi" aria-hidden="true">🧠</span><span class="pt">Bi-Temporal Agent Lessons <small>active vs superseded beliefs</small></span></button>
           </div>
         </section>
 
         <section>
           <h2>Time travel <span class="hint">what did agents believe on…</span></h2>
-          <input id="asof" type="range" min="0" max="31" value="31" aria-label="Time travel: as-of date" />
+          <div id="asof-spark" class="spark" title="Lessons recorded (up) and superseded (down) per day"></div>
+          <div class="asof-ctl">
+            <button id="asof-play" class="round" aria-pressed="false" aria-label="Play time travel through the month"><span aria-hidden="true">▶</span></button>
+            <input id="asof" type="range" min="0" max="31" value="31" aria-label="Time travel: as-of date" />
+          </div>
           <div class="asof-row"><span id="asof-label"></span><span id="asof-count" class="pill"></span></div>
         </section>
 
@@ -98,17 +102,31 @@
           <span><i class="dot file"></i>File (size = risk)</span>
           <span><i class="line imports"></i>IMPORTS</span>
           <span><i class="line cochange"></i>CO_CHANGED_WITH</span>
+          <span><i class="line trap"></i>hidden trap</span>
           <span><i class="dia active"></i>active Lesson</span>
           <span><i class="dia closed"></i>superseded</span>
           <span><i class="line supersedes"></i>SUPERSEDES</span>
         </div>
         <div id="tooltip" class="tooltip" hidden></div>
+        <div id="callout" class="callout" role="note" hidden></div>
+        <div id="hero" class="hero" hidden>
+          <div class="hero-in">
+            <div class="hero-kicker"><i aria-hidden="true"></i>relatedb/relate · running live in your browser</div>
+            <h2 class="hero-title">The import graph lies.<br /><span>Git remembers.</span></h2>
+            <div class="hero-stats">
+              <div><b data-k="nodes">46,377</b><span>nodes</span></div>
+              <div><b data-k="edges">159,151</b><span>edges</span></div>
+              <div><b data-k="commits">1,479</b><span>commits mined</span></div>
+            </div>
+            <p class="hero-sub">Codebase topology + bi-temporal agent memory in one Relate graph, queried with real Cypher in WebAssembly.</p>
+          </div>
+        </div>
         <div id="story" class="story" role="region" aria-label="Guided story" hidden></div>
         <div id="stats" class="stats"></div>
       </section>
 
       <aside class="panel right" aria-label="Query results">
-        <h2 id="result-title">Results</h2>
+        <div class="result-head"><h2 id="result-title">Results</h2><div id="result-meta" class="result-meta" aria-hidden="true"></div></div>
         <div id="explain" class="explain"></div>
         <div id="results" class="results"></div>
       </aside>

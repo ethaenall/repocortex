@@ -7,6 +7,7 @@ pub mod export;
 pub mod indexer;
 pub mod mcp;
 pub mod memory;
+pub mod mine;
 pub mod queries;
 pub mod render;
 pub mod review;

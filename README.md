@@ -44,28 +44,38 @@ $ repocortex query blast-radius relate/relate/src/plan_node/mod.rs
   ⏱  ~100–170 ms on Relate
 ```
 
+That warning is not invented. `repocortex mine` read Relate's own history and found the miss that backs it: commit `e0b6ad7f` changed `plan_node/mod.rs` but not `plan_keys.rs`, and 27 hours later `33809c47` (LABS-401) had to change `plan_keys.rs` after all. The store holds **106 lessons mined from real git history** (reverts, fix-ups that followed a change, missed partners, ticket arcs, churn), each with commit shas, dates, authors and the release note it rests on, plus 16 hand-written demo lessons marked `source: "seed"`. No LLM writes them; see [docs/MEMORY.md](docs/MEMORY.md).
+
 When that agent later learns something better, it records a correction. Relate closes the old belief and links `SUPERSEDES` in the same transaction, and the filtered vector index makes sure the outdated advice never comes back in recall.
 
 ### Proof it works: a backtest on Relate's own history
 
-For each of the last 60 real commits, hide one changed file and ask "what did I forget?" from the rest. Co-change statistics are rebuilt only from commits *before* the one being tested, and the two ranking knobs were tuned on the 60 commits before that window, then frozen (`repocortex query backtest --skip 60` reproduces the tuning window).
+For each of the last 60 real commits, hide one changed file and ask "what did I forget?" from the rest. Co-change statistics are rebuilt only from commits *before* the one being tested. The ranker is a 13-feature conditional logit (import share, degree-normalised import walk, calls, co-change, path topic and name overlap, directory proximity, recent churn, test pairing) fitted **only on commits 61–300**, then frozen. The newest 60 commits never touched a feature choice or a weight (`repocortex query backtest --fit` reproduces the weights).
 
 ```text
 $ repocortex query backtest
-🎯 Backtest: "which file did I forget?" 60 commits · 532 leave-one-out trials · top-5
+🎯 Backtest: "which file did I forget?" 60 commits · 532 leave-one-out trials · held-out window
 
-  same directory        14.8%  ██████
-  import graph only     21.6%  █████████
-  git co-change only    25.0%  ██████████
-  as shipped in review  30.6%  ████████████
-  RepoCortex (both)     34.0%  ██████████████
+                               top-1  top-5 top-10    MRR   top-5
+  same directory                7.3%  14.8%  20.5%  0.118   ██████
+  import graph only             5.6%  21.6%  35.0%  0.144   █████████
+  git co-change only           11.3%  25.0%  36.7%  0.189   ██████████
+  v1: 4·co-change + imports    15.8%  34.0%  47.4%  0.255   ██████████████
+  as shipped in review         20.9%  46.8%  57.3%  0.326   ███████████████████
+  RepoCortex learned ranker    22.0%  46.6%  56.8%  0.335   ███████████████████
 
-  1.57× the import graph alone at finding the forgotten file.
+  2.16× the import graph alone at top-5, +12.6 pts over the v1 ranker.
 
-  69 of the forgotten files had no import link to the rest of the commit; RepoCortex still recovered 6 of them.
+  Every window (weights fitted on the fit windows only, then frozen)
+  window (newest first)  role      trials  imports@5  v1@5   ours@1  ours@5  ours@10  MRR  
+  commits 1–60           held-out     532  21.6%      34.0%  22.0%   46.6%   56.8%    0.335
+  commits 61–120         fit          598  18.6%      26.9%  19.9%   42.8%   53.7%    0.313
+  commits 121–180        fit          581  23.1%      29.1%  22.5%   46.1%   59.4%    0.343
+  commits 181–240        fit          439  23.9%      32.3%  23.5%   47.6%   57.6%    0.348
+  commits 241–300        fit          650  18.0%      35.4%  20.6%   45.8%   55.5%    0.330
 ```
 
-**1.57× the import graph** at putting the forgotten file in the top 5, on 1,479 commits of real history. On the earlier tuning window (`--skip 60`) the same weights give 26.9% vs 18.6% for imports. "As shipped in review" is the stricter rule `query review` uses (≥ 2 co-changes, confidence ≥ 0.25), so it trades a little recall for fewer false alarms. The absolute numbers are modest (one hidden file among up to 40 candidates), and they are measured honestly: no look-ahead, frozen weights, and the baselines are printed next to the result.
+**46.6% top-5 on held-out commits, 2.16× the import graph and +12.6 points over v1.** It holds on five older held-out windows on the other side of the fit data (40.7–43.1% vs 15.8–22.4% for imports, `--skip 300`), and leave-one-window-out scores on the fit windows (42.6–46.9%) match in-sample, so it is not overfit. "As shipped in review" is exactly the order `query review` prints. Caveats, in full in [docs/RANKING.md](docs/RANKING.md): the import graph and path vocabulary come from the current index (a mild leak shared by every baseline), the history covers one month, and the weights are Relate's defaults for other repos (`--fit` refits them).
 
 ### Three ways it reaches an agent
 
@@ -79,9 +89,9 @@ The committed store [`data/relate-repo.rl`](data/relate-repo.rl) indexes **relat
 
 | | |
 |---|---|
-| Store | **24.3 MB**, single file, Relate `.rl` bundle (Parquet snapshot + empty WAL) |
-| Nodes | **46,377**: 41,590 `Symbol` · 3,265 `File` · 1,479 `Commit` · 16 `Episode` · 16 `Lesson` · 11 `Author` |
-| Relationships | **159,151**: 76,150 `CALLS` · 41,590 `CONTAINS` · 22,587 `IMPORTS` · 14,380 `MODIFIED` · 2,902 `CO_CHANGED_WITH` · 1,479 `AUTHORED` · 27 `APPLIES_TO` · 16 `FROM` · 16 `TOUCHED` · 4 `SUPERSEDES` |
+| Store | **24.5 MB**, single file, Relate `.rl` bundle (Parquet snapshot + empty WAL) |
+| Nodes | **46,589**: 41,590 `Symbol` · 3,265 `File` · 1,479 `Commit` · 122 `Episode` · 122 `Lesson` (106 mined from git, 16 seed) · 11 `Author` |
+| Relationships | **159,477**: 76,150 `CALLS` · 41,590 `CONTAINS` · 22,587 `IMPORTS` · 14,380 `MODIFIED` · 2,902 `CO_CHANGED_WITH` · 1,479 `AUTHORED` · 133 `APPLIES_TO` · 122 `FROM` · 122 `TOUCHED` · 12 `SUPERSEDES` |
 | Full re-index | 3,265 files parsed (2,897 with `syn`) + git log + batched transactions in **~12–18 s** |
 | Point read (in-process) | **p50 21 µs · p95 31 µs** on the 46k-node store |
 | 1-hop memory read | **p50 38 µs · p95 66 µs** |
@@ -195,7 +205,7 @@ relate info --database data/relate-repo.rl
 
 (Install: `curl -sSfL https://relatedb.ai/install.sh | bash`, or build `surfaces/relate-cli` from the Relate repo.)
 
-**6. Rebuild everything from scratch** (clone relatedb/relate → index → seed memory → export → bench → tests → CLI check → web build):
+**6. Rebuild everything from scratch** (clone relatedb/relate → index → seed memory → mine lessons from git → export → bench → tests → CLI check → web build):
 
 ```bash
 ./scripts/verify.sh
@@ -204,7 +214,7 @@ relate info --database data/relate-repo.rl
 ## Where the data lives
 
 - **`data/relate-repo.rl`**: the single-file Relate store. It holds the whole topology, git history, agent memory, constraints and both vector indexes. Every CLI command, the MCP server and `relate` itself open this file.
-- **`web/public/relate-repo.seed.json`**: a 290 KB export of the core subgraph made by `repocortex export-web` from `data/relate-repo.rl`. It has the top 124 files by risk, their top 348 symbols, `IMPORTS`, `CALLS`, `CO_CHANGED_WITH`, and every `Episode`, `Lesson` (with its FLOAT32 embedding) and `SUPERSEDES` edge. The browser hydrates it into an in-memory `RelateDb`.
+- **`web/public/relate-repo.seed.json`**: a ~740 KB export of the core subgraph made by `repocortex export-web` from `data/relate-repo.rl`. It has the top 124 files by risk, their top 348 symbols, `IMPORTS`, `CALLS`, `CO_CHANGED_WITH`, and every `Episode`, `Lesson` (with its FLOAT32 embedding) and `SUPERSEDES` edge. The browser hydrates it into an in-memory `RelateDb`.
 
 ---
 
@@ -223,6 +233,7 @@ relate info --database data/relate-repo.rl
 | `src/queries.rs` | `blast_radius`, `recall_lessons`, `risk_hotspots`, `why_coupled`, `timeline`, `search_symbols` |
 | `src/mcp.rs` | MCP server (protocol 2025-06-18, also accepts 2025-03-26 / 2024-11-05) |
 | `src/swarm.rs` | N-thread transactional writer bench + Cypher verification + latency percentiles |
+| `src/mine.rs` | Mines lessons from git history: reverts, fix-ups, missed partners, ticket arcs, churn, with provenance and real-time supersession |
 | `src/seed.rs` | Deterministic demo memory: 16 lessons by 4 simulated agents about real relatedb/relate files and symbols, with 4 later corrections (these are illustrative RepoCortex demo notes, not statements by the Relate maintainers) |
 | `src/export.rs` | Core-subgraph JSON export for the browser |
 | `tests/integration.rs` | 9 end-to-end tests on temp `.rl` files: real git fixture (Rust + Python + TS), supersession atomicity + rollback, all queries, MCP handler + stdio transport + shared-file lease behaviour, 4-thread swarm, export/compaction, review + backtest + the Claude Code hook binary |

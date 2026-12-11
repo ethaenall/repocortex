@@ -35,13 +35,16 @@ pub fn export(conn: &mut Connection, opts: &ExportOptions) -> Result<Json> {
             paths.insert(p.to_string());
         }
     }
-    // ...and the strong co-change partners of those memory files, so the
-    // browser can show the hidden traps the lessons talk about
+    // ...and the strong co-change partners of the files carrying seed/agent
+    // memory, so the browser can show the hidden traps the lessons talk about
+    // (mined lessons name their partner files in the summary; expanding
+    // around all ~90 of them would double the seed)
     let lesson_files: Vec<relate::Value> = paths.iter().map(s).collect();
     for r in db::rows(
         conn,
         "MATCH (f:File)-[r:CO_CHANGED_WITH]-(o:File) WHERE f.path IN $paths AND r.count >= 5 AND r.confidence >= 0.3 \
-         AND EXISTS { (:Lesson)-[:APPLIES_TO]->(f) } RETURN DISTINCT o.path AS p",
+         AND EXISTS { (l:Lesson)-[:APPLIES_TO]->(f) WHERE coalesce(l.source, 'agent') <> 'git-mined' } \
+         RETURN DISTINCT o.path AS p",
         params(vec![("paths", list(lesson_files))]),
     )? {
         if let Some(p) = r["p"].as_str() {
@@ -102,9 +105,24 @@ pub fn export(conn: &mut Connection, opts: &ExportOptions) -> Result<Json> {
          RETURN l.id AS id, l.slot AS slot, l.summary AS summary, l.error_type AS error_type, l.severity AS severity, \
                 toString(l.validFrom) AS validFrom, toString(l.validTo) AS validTo, \
                 toString(l.recordedAt) AS recordedAt, toString(l.closedAt) AS closedAt, \
-                f.path AS file, e.id AS episode, l.embedding AS embedding ORDER BY id",
+                f.path AS file, e.id AS episode, l.embedding AS embedding, \
+                coalesce(l.source, 'agent') AS source, l.kind AS kind, coalesce(l.commits, []) AS commits, \
+                coalesce(l.commit_dates, []) AS commit_dates, coalesce(l.authors, []) AS authors, \
+                l.evidence AS evidence, l.link AS link ORDER BY id",
         Default::default(),
     )?;
+    // 4 decimals per coordinate keep cosine ranking intact at ~40% of the bytes
+    let lessons: Vec<Json> = lessons
+        .into_iter()
+        .map(|mut l| {
+            if let Some(v) = l["embedding"].as_array() {
+                l["embedding"] = Json::Array(v.iter().map(|x| json!((x.as_f64().unwrap_or(0.0) * 1e4).round() / 1e4)).collect());
+            }
+            l
+        })
+        .collect();
+    let by_source = |src: &str| lessons.iter().filter(|l| l["source"] == src).count();
+    let (mined, seeded) = (by_source("git-mined"), by_source("seed"));
     let supersedes = db::rows(
         conn,
         "MATCH (n:Lesson)-[:SUPERSEDES]->(o:Lesson) RETURN n.id AS new, o.id AS old ORDER BY new",
@@ -120,6 +138,7 @@ pub fn export(conn: &mut Connection, opts: &ExportOptions) -> Result<Json> {
             "exported": {
                 "files": files.len(), "symbols": symbols.len(), "calls": calls.len(), "imports": imports.len(),
                 "co_changed": cochanges.len(), "episodes": episodes.len(), "lessons": lessons.len(),
+                "mined_lessons": mined, "seed_lessons": seeded,
                 "supersedes": supersedes.len()
             }
         },
