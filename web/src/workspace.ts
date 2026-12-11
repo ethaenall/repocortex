@@ -10,7 +10,10 @@ import {
   type Seed,
   PROOF_QUERY,
   WARNING_QUERY,
+  CORRECT_QUERY,
 } from "./engine";
+import { incident, samplePR } from "./incident";
+import { validate, openCase } from "./validation";
 import { ImpactMap } from "./map";
 import {
   $,
@@ -41,6 +44,8 @@ let entryIndex = 0,
   filter = "all",
   revealed = false,
   guess = -1;
+let caseController: AbortController | undefined;
+let fieldRepo = "";
 let guide = -1;
 let alertTimer = 0;
 const paths = () => engine.seed.snapshot.paths;
@@ -57,22 +62,28 @@ function open(title: string, body: string) {
 }
 function commit(sha: string) {
   const id = esc(sha.slice(0, 8));
-  return local || !/^[0-9a-f]{7,40}$/.test(sha)
+  return (local && !fieldRepo) || !/^[0-9a-f]{7,40}$/.test(sha)
     ? `<code>${id}</code>`
-    : `<a class="sha" target="_blank" rel="noopener noreferrer" href="https://github.com/relatedb/relate/commit/${sha}">${id} ${icon("ArrowUpRight", 13)}</a>`;
+    : `<a class="sha" target="_blank" rel="noopener noreferrer" href="https://github.com/${fieldRepo || "relatedb/relate"}/commit/${sha}">${id} ${icon("ArrowUpRight", 13)}</a>`;
 }
 function bindHeader() {
   $("repo").innerHTML = icon("GitBranch") + esc(repo) + icon("ChevronDown", 14);
   $("guide").setAttribute("aria-label", "Guided demo");
   $("guide").innerHTML = icon("Play", 14) + "Guided demo";
-  $("reviewLink").innerHTML = icon("GitPullRequest") + "Change review";
-  $("replayLink").innerHTML = icon("History") + "Commit replay";
-  $("exploreLink").innerHTML = icon("Orbit") + "Graph explorer";
+  $("reviewLink").innerHTML =
+    icon("GitPullRequest") +
+    "<span><span class=nav-long>Change </span>Review</span>";
+  $("replayLink").innerHTML =
+    icon("History") + "<span><span class=nav-long>Commit </span>Replay</span>";
+  $("exploreLink").innerHTML =
+    icon("Orbit") + "<span><span class=nav-long>Graph </span>Explorer</span>";
+  $("validationLink").innerHTML = icon("FlaskConical") + "Validation";
   $("about").innerHTML = icon("CircleHelp", 14) + "How it works";
   $("counts").textContent =
-    `${plural(paths().length, "file")}  ·  ${plural(engine.seed.snapshot.commits.length, "commit")} with indexed files  ·  ${plural(engine.seed.lessons.length, "lesson")}`;
+    `${plural(paths().length, "file")}  ·  ${plural(engine.seed.snapshot.commits.length, "commit")} with indexed files  ·  ${plural(engine.seed.lessons.length + engine.notes.length, "lesson")}`;
 }
 function activeNav(replay: boolean) {
+  $("validationLink").classList.remove("current");
   $("reviewLink").classList.toggle("current", !replay);
   $("replayLink").classList.toggle("current", replay);
   document.title =
@@ -96,8 +107,40 @@ function setRoute(view: string) {
 function route() {
   if (!engine) return;
   dialog.close();
+  main.scrollTop = 0;
   guide = -1;
   const q = hash();
+  caseController?.abort();
+  if (q.has("incident")) {
+    map?.destroy();
+    map = undefined;
+    caseController = new AbortController();
+    const { signal } = caseController;
+    document.title = "RepoCortex · 27 hours later";
+    for (const link of document.querySelectorAll("nav a"))
+      link.classList.remove("current");
+    void incident(main, open, signal).catch((e) => {
+      if (!signal.aborted)
+        main.innerHTML =
+          '<div class="load" role="alert">' +
+          esc(String(e)) +
+          '<a href="#review">Return to review</a></div>';
+    });
+    return;
+  }
+  if (q.has("validation")) {
+    map?.destroy();
+    map = undefined;
+    for (const link of document.querySelectorAll("nav a"))
+      link.classList.toggle("current", link.id === "validationLink");
+    document.title = "RepoCortex · Cross-project validation";
+    $("engine").innerHTML =
+      "<i></i> Rust ranker <span>/</span> Historical graphs";
+    $("counts").textContent = "4 projects · 120 parent graphs · 505 trials";
+    void validate(main);
+    return;
+  }
+  bindHeader();
   if (q.has("replay")) {
     const i = Number(q.get("trial")) - 1;
     if (i >= 0 && engine.seed.trials[i]) entryIndex = i;
@@ -143,8 +186,9 @@ function review() {
       <div><h1 id="maptitle">Impact map</h1><p>Find files your change might be missing.</p></div>
       <div class="toggle"><button data-act="code" aria-pressed="${codeOnly}">Code only</button><button data-act="git" aria-pressed="${!codeOnly}">${icon("GitBranch", 14)}With Git</button></div>
     </div>
-    <div class="changes">${files.map((f, i) => `<span class="chip"><button data-act="replace" data-i="${i}">${icon("FileCode2", 15)}${fileName(f)}</button>${files.length > 1 ? `<button data-remove="${i}" aria-label="Remove ${esc(f)}">${icon("X", 14)}</button>` : ""}</span>`).join("")}
+    <div class="changes">${engine.seed.meta.range ? `<button class="branch" data-act="range">${icon("GitPullRequest")}PR · ${plural(engine.seed.meta.range.impacts.length, "declaration")}</button>` : ""}${files.map((f, i) => `<span class="chip"><button data-act="replace" data-i="${i}">${icon("FileCode2", 15)}${fileName(f)}</button>${files.length > 1 ? `<button data-remove="${i}" aria-label="Remove ${esc(f)}">${icon("X", 14)}</button>` : ""}</span>`).join("")}
     <button class="add" data-act="search">${icon("Plus", 15)}Add file</button>
+    ${!local && files.length === 1 && files[0] === demo ? `<a class="rewind" href="#incident">${icon("History", 14)}Rewind 27 hours ${icon("ArrowRight", 14)}</a>` : ""}
     ${!local && (files.length > 1 || files[0] !== demo) ? `<button data-act="reset" class="reset">${icon("RotateCcw", 14)}Reset</button>` : ""}</div>
     <div id="map">
       <svg role="img" aria-label="Impact graph. Blue files are linked by imports or calls. Orange files changed together without a code link. Select a file in the review list for details."></svg>
@@ -238,10 +282,16 @@ function inspector() {
       report.warnings
         .map(
           (w) =>
-            `<section class="note"><div class="eyebrow">${esc(w.severity)} · ${w.source === "seed" ? "Demo lesson" : w.source === "git-mined" ? "Mined from Git" : "Agent lesson"}</div>${fmt(w.file)}<p>${esc(w.summary)}</p>${(w.commits ?? []).map(commit).join(" ")}</section>`,
+            `<section class="note"><div class="eyebrow">${esc(w.severity)} · ${w.source === "reviewer" ? "Your lesson" : w.source === "seed" ? "Demo lesson" : w.source === "git-mined" ? "Mined from Git" : "Agent lesson"}</div>${fmt(w.file)}<p>${esc(w.summary)}</p>${(w.commits ?? []).map(commit).join(" ")}${w.source === "reviewer" ? `<button class="plain" data-act="learn" data-path="${esc(w.file)}">History &amp; corrections ${icon("History")}</button>` : ""}</section>`,
         )
         .join("") ||
       '<p class="quiet">No active lessons for this change and the partners on its watch list.</p>';
+    content =
+      `<div class="memory-actions"><button class="outline" data-act="learn">${icon("Plus")}Record lesson</button>${engine.notes.length ? `<button class="plain" data-act="snapshot">${icon("Download")}Save snapshot</button>` : ""}</div>` +
+      content;
+    if (engine.notes.length)
+      content +=
+        '<button class="plain" data-act="erase">Clear my lessons</button>';
     content +=
       '<button class="plain" data-act="query">Inspect Cypher ' +
       icon("CodeXml") +
@@ -257,7 +307,7 @@ function detail(c: Candidate) {
   return `<section class="detail"><h3>${esc(short(c.file))}</h3>${fmt(c.file)}
     <div class="facts"><div><b>${c.commits}</b>Joint commits</div><div><b>${c.import_links + c.call_links}</b>Code links</div><div><b>${rank(c.rank)}</b>Model rank</div></div>
     <p>${pair && files.length > 1 ? `Most joint commits with <strong>${esc(short(pair.file))}</strong>. ` : ""}Without Git history, this file ${c.without_history_rank ? "ranks " + rank(c.without_history_rank) : "drops out of the ranking"}.</p>
-    ${warning ? `<button class="warn" data-tab="memory">${icon("BookOpen", 15)}${warning.source === "seed" ? "Demo lesson" : warning.source === "git-mined" ? "Git lesson" : "Agent lesson"} · ${esc(warning.severity)} priority ${icon("ChevronRight", 15)}</button>` : ""}
+    ${warning ? `<button class="warn" data-tab="memory">${icon("BookOpen", 15)}${warning.source === "reviewer" ? "Your lesson" : warning.source === "seed" ? "Demo lesson" : warning.source === "git-mined" ? "Git lesson" : "Agent lesson"} · ${esc(warning.severity)} priority ${icon("ChevronRight", 15)}</button>` : ""}
     <div class="actions"><button data-evidence="${paths().indexOf(c.file)}">${icon("GitCommitHorizontal", 17)}Evidence</button><button data-add="${paths().indexOf(c.file)}">${icon("Plus")}Add to change</button></div></section>`;
 }
 function evidence(c: Candidate) {
@@ -265,7 +315,7 @@ function evidence(c: Candidate) {
   const groups = c.evidence
     .map((pair) => {
       const rows = engine.evidence(pair.file, c.file);
-      return `<h3>${esc(short(pair.file))} → ${esc(short(c.file))}</h3><p>${plural(rows.length, "joint commit")} · ${esc(pair.via.join(" + "))}</p>${rows.map((r) => `<div class="revision"><div>${commit(r.sha)} <time>${date(r.date)}</time></div><p>${esc(r.message)}</p></div>`).join("")}`;
+      return `<h3>${esc(short(pair.file))} → ${esc(short(c.file))}</h3><p>${plural(rows.length, "joint commit")} · ${esc(pair.via.join(" + "))}</p>${rows.map((r) => `<div class="revision"><div>${commit(r.sha)} <time>${date(r.date)}</time></div>${r.message ? `<p>${esc(r.message)}</p>` : ""}</div>`).join("")}`;
     })
     .join("");
   open(
@@ -313,6 +363,74 @@ function search(replace = false, index = 0) {
   fill();
   input.focus();
 }
+function learn(path?: string) {
+  const choices = [...new Set([...files, ...report.watch])];
+  open(
+    "Review memory",
+    `<form id="lessonForm">
+    <label>File<select id="lessonFile">${choices.map((p) => `<option ${p === path ? "selected" : ""} value="${esc(p)}">${esc(p)}</option>`).join("")}</select></label>
+    <label>Priority<select id="priority"><option value="medium">Medium</option><option value="high">High · flag for review</option><option value="low">Low</option></select></label>
+    <label>What should the next reviewer check?<textarea rows="4" maxlength="800" id="lessonText" required placeholder="Check the decoder when changing a plan field."></textarea></label>
+    <p>${engine.storage ? "Saved in this browser for the bundled project." : "Kept in this tab. Save a snapshot to reopen your lessons later."} Each file has one active reviewer lesson. Corrections keep the original in history.</p>
+    <button class="solid" id="record" type="submit"></button>
+    <p role="alert" id="noteError"></p><div id="timeline"></div>
+  </form>`,
+  );
+  const select = $("lessonFile") as HTMLSelectElement;
+  const text = $("lessonText") as HTMLTextAreaElement;
+  const priority = $("priority") as HTMLSelectElement;
+  const edit = () => {
+    const file = select.value;
+    const last = [...engine.notes].reverse().find((n) => n.file === file);
+    text.value = last?.summary ?? "";
+    priority.value = last?.severity ?? "medium";
+    $("record").textContent = last ? "Save correction" : "Record lesson";
+    $("timeline").innerHTML = engine
+      .timeline(file)
+      .map(
+        (n) =>
+          `<div class="note"><div class="eyebrow ${n.closed ? "" : "ok"}">${n.closed ? "Superseded" : "Active"} · ${esc(new Date(n.at).toLocaleString())}</div><p>${esc(n.summary)}</p></div>`,
+      )
+      .join("");
+  };
+  select.onchange = edit;
+  edit();
+  text.focus();
+  $("lessonForm").onsubmit = (e) => {
+    e.preventDefault();
+    if (!text.value.trim()) {
+      $("noteError").textContent = "Write a lesson first.";
+      return;
+    }
+    try {
+      engine.remember(select.value, text.value, priority.value);
+      dialog.close();
+      panel = "memory";
+      codeOnly = false;
+      bindHeader();
+      review();
+      notify(
+        engine.storage
+          ? "Lesson saved on this device"
+          : "Lesson saved for this tab",
+      );
+    } catch (err) {
+      $("noteError").textContent = String(err);
+    }
+  };
+}
+function rangeInfo() {
+  const range = engine.seed.meta.range!;
+  open(
+    "Pull request",
+    `<div class="eyebrow ok">Merge base ${esc(range.base.slice(0, 8))} → ${esc(range.head.slice(0, 8))}</div>
+ <p>${plural(range.impacts.length, "edited declaration")} with resolved calls. The index found ${range.impacts.flatMap((s) => s.callers).filter((a) => !a.included).length} caller links outside this diff. Line numbers refer to the base. A caller may still be compatible.</p>
+ ${engine.seed.meta.skipped?.length ? `<details><summary>${engine.seed.meta.skipped.length} paths outside the base index</summary>${engine.seed.meta.skipped.map(fmt).join("")}</details>` : ""}
+ ${range.impacts.map((s) => `<section class="note"><h3>${esc(s.name)}</h3>${fmt(s.file + " · L" + s.line)}${s.callers.map((a) => `<p>${esc(a.name)} · ${a.included ? "In original diff" : "Outside original diff"}</p>${fmt(a.file + " · L" + a.line)}${!files.includes(a.file) && paths().includes(a.file) ? `<button class="plain" data-add="${paths().indexOf(a.file)}">${icon("Plus")}Add caller to review</button>` : ""}`).join("")}</section>`).join("") || "<p>No calls resolved to edited declaration lines.</p>"}
+ <button class="outline" data-act="original">Restore original changes</button>`,
+  );
+}
+
 function markdown() {
   const rows = [
     ...links(),
@@ -321,6 +439,36 @@ function markdown() {
   return [
     "# RepoCortex review · " + report.verdict,
     "",
+    ...(engine.seed.meta.range
+      ? [
+          "Original pull request · " +
+            engine.seed.meta.range.base +
+            " → " +
+            engine.seed.meta.range.head,
+          ...engine.seed.meta.range.impacts.flatMap((s) =>
+            s.callers.map(
+              (a) =>
+                "- " +
+                s.name +
+                " in " +
+                s.file +
+                " L" +
+                s.line +
+                " ← " +
+                a.name +
+                " in " +
+                a.file +
+                " L" +
+                a.line +
+                (a.included ? " · in original diff" : " · check caller"),
+            ),
+          ),
+          "",
+        ]
+      : []),
+    ...(engine.seed.meta.skipped ?? []).map(
+      (p) => "Outside the original index · " + p,
+    ),
     "Changed files",
     ...files.map((p) => "- " + p),
     "",
@@ -369,15 +517,30 @@ function markdown() {
       " direct dependents",
   ].join("\n");
 }
-function download() {
+function download(snapshot = false) {
   const a = document.createElement("a");
   a.href = URL.createObjectURL(
-    new Blob([markdown()], { type: "text/markdown" }),
+    new Blob(
+      [
+        snapshot
+          ? JSON.stringify({
+              ...engine.seed,
+              notes: engine.notes,
+              meta: { ...engine.seed.meta, changed: files },
+            })
+          : markdown(),
+      ],
+      { type: snapshot ? "application/json" : "text/markdown" },
+    ),
   );
-  a.download = "repocortex-review.md";
+  a.download = snapshot ? "review-with-lessons.json" : "repocortex-review.md";
   a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 5000);
-  notify("Review exported");
+  notify(
+    snapshot
+      ? "Snapshot includes lesson history. Keep it private."
+      : "Review exported",
+  );
 }
 async function copy() {
   try {
@@ -455,8 +618,8 @@ function replay() {
       <h2>${numbers[0].toFixed(1)}<small>%</small></h2>
       <p>How often the hidden file appears in the first five suggestions.</p>
       ${numbers.map((v, i) => `<div class="bar"><div>${i ? "Imports only" : "RepoCortex"}<b>${v.toFixed(1)}%</b></div><span><i style="width:${v}%"></i></span></div>`).join("")}
-      <p>${plural(trials.length, "trial")} across the newest ${new Set(trials.map((t) => t[0])).size} eligible commits. ${local ? "Using the frozen Relate model." : "The model was fitted on 240 older commits."}</p>
-      <div class="eyebrow">Filter trials</div>
+      <p>${plural(trials.length, "trial")} across the newest ${new Set(trials.map((t) => t[0])).size} eligible commits. ${local ? "Using the frozen Relate model." : "Fitted on 240 older commits. This replay uses today’s code graph."}</p>
+      <a class="plain" href="#validation">Check four other projects ${icon("ArrowRight", 14)}</a><div class="eyebrow">Filter trials</div>
       <div class="filters">${[
         ["all", "All trials"],
         ["wins", "Hits without imports"],
@@ -532,6 +695,7 @@ function start(seed: Engine, name?: string) {
   engine?.close();
   engine = seed;
   local = !!name;
+  fieldRepo = "";
   repo = name || "relatedb / relate";
   const diff =
     engine.seed.meta.changed?.filter((p) => paths().includes(p)) ?? [];
@@ -559,6 +723,7 @@ function openRepo() {
     <pre>cargo install --path . --locked
 cd /path/to/your/repo
 repocortex snapshot --out review.json</pre>
+    <details><summary>Review an entire pull request</summary><p>Use the committed branch and its merge base. This includes callers of edited declarations.</p><pre>repocortex pr --base origin/main --head HEAD --snapshot pr.json</pre><a class="plain" href="./?pr=382#review" target="_blank" rel="noopener">Try Relate PR #382 ${icon("ArrowUpRight", 14)}</a></details>
     <label class="source">${icon("Upload")}Open review.json<input type="file" accept=".json" id="upload"></label><p id="importError" role="alert"></p>
     <p>Custom snapshots support change review and replay. Graph explorer and the guided demo use the bundled Relate project.</p><a class="plain" href="./">Open relatedb / relate ${icon("ArrowRight")}</a>`,
   );
@@ -572,6 +737,8 @@ repocortex snapshot --out review.json</pre>
       const seed = JSON.parse(await f.text()) as Seed;
       const next = new Engine(seed);
       history.replaceState(null, "", "#review");
+      if (location.search)
+        history.replaceState(null, "", location.pathname + "#review");
       start(next, f.name);
       const skipped = seed.meta.skipped ?? [];
       if (skipped.length || !seed.meta.changed?.length) {
@@ -620,19 +787,64 @@ function neighbors() {
 }
 function action(a: string, b: HTMLElement) {
   switch (a) {
+    case "learn":
+      learn(b.dataset.path);
+      break;
+    case "snapshot":
+      download(true);
+      break;
+    case "erase":
+      open(
+        "Clear reviewer lessons?",
+        '<p>This removes your notes and their corrections for this snapshot. The original lessons stay in place.</p><button class="outline" data-act="confirm-erase">Clear lessons</button>',
+      );
+      break;
+    case "confirm-erase":
+      engine.clearNotes();
+      dialog.close();
+      bindHeader();
+      review();
+      notify("Reviewer lessons cleared");
+      break;
+    case "range":
+      rangeInfo();
+      break;
+    case "original":
+      updateFiles(
+        engine.seed.meta.original_changes ?? engine.seed.meta.changed ?? [],
+      );
+      break;
     case "repo":
       openRepo();
       break;
     case "about":
+      if (main.classList.contains("validation")) {
+        const details = main.querySelector("details");
+        if (details) {
+          details.open = true;
+          details.scrollIntoView({ block: "nearest" });
+        }
+        break;
+      }
+      if (main.classList.contains("incident")) {
+        open(
+          "How the case study works",
+          "<p>We ran the PR command against the refactor’s parent. The browser reruns the model and finds joint commits through Relate. The follow-up is a separate change used only to check the outcome. The case was selected after the fact.</p><pre>" +
+            esc(PROOF_QUERY) +
+            "</pre>",
+        );
+        break;
+      }
       about();
       break;
     case "query":
       open(
         "Live Cypher",
-        `<h3>Shared commit evidence</h3><pre>${esc(PROOF_QUERY)}</pre><h3>Active lessons</h3><pre>${esc(WARNING_QUERY)}</pre><p>These queries run against the review projection. The graph explorer has a separate symbol and vector projection.</p>`,
+        `<h3>Shared commit evidence</h3><pre>${esc(PROOF_QUERY)}</pre><h3>Active lessons</h3><pre>${esc(WARNING_QUERY)}</pre><h3>Correct a lesson</h3><pre>${esc(CORRECT_QUERY)}</pre><p>These queries run against the review projection. The graph explorer has a separate symbol and vector projection.</p>`,
       );
       break;
     case "guide":
+      caseController?.abort();
       if (local) {
         window.open("./?guide=1", "_blank", "noopener");
         return;
@@ -746,7 +958,10 @@ function wire() {
     }
   };
   $("reviewLink").onclick = (e) => {
-    if (main.classList.contains("workspace")) {
+    if (
+      main.classList.contains("workspace") &&
+      !main.classList.contains("incident")
+    ) {
       e.preventDefault();
       main.scrollTop = 0;
     }
@@ -834,8 +1049,24 @@ if (new URLSearchParams(location.search).has("story"))
   location.replace("./explorer.html?story=1");
 else
   boot()
-    .then((e) => {
+    .then(async (e) => {
       wire();
+      if (new URLSearchParams(location.search).get("pr") === "382") {
+        const pr = await samplePR();
+        e.close();
+        start(pr, "relate · PR #382");
+        fieldRepo = "relatedb/relate";
+        rangeInfo();
+        return;
+      }
+      const id = new URLSearchParams(location.search).get("case");
+      if (id !== null) {
+        const result = await openCase(Number(id));
+        e.close();
+        start(result.engine, result.repo + " · " + result.parent.slice(0, 7));
+        fieldRepo = result.repo;
+        return;
+      }
       start(e);
       if (new URLSearchParams(location.search).has("guide"))
         action("guide", main);

@@ -88,6 +88,34 @@ enum Cmd {
         #[arg(long)]
         json: bool,
     },
+    /// Review a Git branch from the merge base, optionally exporting a browser snapshot
+    Pr {
+        #[arg(default_value = ".")]
+        repo: PathBuf,
+        #[arg(long)]
+        base: String,
+        #[arg(long, default_value = "HEAD")]
+        head: String,
+        #[arg(long, default_value_t = 250)]
+        max_commits: usize,
+        #[arg(long)]
+        snapshot: Option<PathBuf>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Evaluate the shipped model on isolated, pre-change Git checkouts
+    Validate {
+        #[arg(default_value = ".")]
+        repo: PathBuf,
+        #[arg(long, default_value = "HEAD")]
+        rev: String,
+        #[arg(long, default_value_t = 30)]
+        limit: usize,
+        #[arg(long, default_value_t = 250)]
+        max_commits: usize,
+        #[arg(long)]
+        out: PathBuf,
+    },
     /// Build a portable review from this checkout without replacing any existing store
     Snapshot {
         #[arg(default_value = ".")]
@@ -344,6 +372,15 @@ fn main() -> Result<()> {
             }
             anyhow::ensure!(report.lost_or_corrupt_writes == 0 && report.failed == 0, "swarm verification failed");
         }
+        Cmd::Pr { repo, base, head, max_commits, snapshot, json } => {
+            let review = repocortex::history::pr(&repo, &base, &head, max_commits, snapshot.as_deref())?;
+            if json { print(&review); } else { println!("{}", repocortex::history::markdown(&review)); }
+        }
+        Cmd::Validate { repo, rev, limit, max_commits, out } => {
+            let data = repocortex::history::validate(&repo, &rev, limit, max_commits)?;
+            repocortex::history::save(&out, &data)?;
+            print(&json!({"tip":data["tip"],"commits":data["cases"].as_array().unwrap().len(),"out":out}));
+        }
         Cmd::Snapshot { repo, out, max_commits } => {
             let root = repo.canonicalize()?;
             anyhow::ensure!(root.join(".git").exists(), "Pass a Git repository root");
@@ -361,11 +398,7 @@ fn main() -> Result<()> {
             v["meta"]["skipped"] = json!(skipped);
             v["meta"]["source"] = json!(root.file_name().unwrap_or_default().to_string_lossy());
             v["meta"]["store"] = Json::Null;
-            let parent = out.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(std::path::Path::new("."));
-            std::fs::create_dir_all(parent)?;
-            let mut staged = tempfile::NamedTempFile::new_in(parent)?;
-            serde_json::to_writer(&mut staged, &v)?;
-            staged.persist_noclobber(&out).map_err(|e| anyhow::anyhow!("Cannot save {} (choose an unused --out path): {}",out.display(),e.error))?;
+            repocortex::history::save(&out, &v)?;
             eprintln!("Open {} from the repository menu. Keep private snapshots local.", out.display());
             print(&json!({"exported":v["meta"]["exported"],"changed":changed,"skipped":skipped}));
         }

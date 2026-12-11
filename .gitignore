@@ -7,3 +7,4 @@ web/dist
 /rank-wasm/target
 web/test-results/
 web/playwright-report/
+/RepoCortex.pyz

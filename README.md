@@ -2,7 +2,7 @@
 
 **What did your coding agent forget to change?** RepoCortex finds missing files in a diff, shows the commits behind each warning and suggests tests. A single embedded [Relate](https://github.com/relatedb/relate) database connects source code, Git history and lessons from previous changes.
 
-[Watch the 83-second demo](docs/RepoCortex-demo.mp4) · [Check the benchmark](docs/RANKING.md) · [Inspect the actual store](data/relate-repo.rl) · [Connect an agent](#mcp-plug-it-into-claude-code-or-any-mcp-host)
+[Watch the 114-second demo](docs/RepoCortex-demo.mp4) · [Check 505 cross-project trials](docs/VALIDATION.md) · [Inspect the actual store](data/relate-repo.rl) · [Connect an agent](#mcp-plug-it-into-claude-code-or-any-mcp-host)
 
 ![The producer of Relate query plans at the center of its code graph. Five orange links point to files missed by imports and calls.](docs/img/impact-map.png)
 
@@ -19,10 +19,30 @@ npm run dev
 Open the printed address. No database installation, API key or hosted model is needed. The exported data and Rust WebAssembly module are checked in.
 
 1. Pick **Code only** and then **With Git**. An agent is changing `plan_node/mod.rs`. The importer list misses a decoder in a different crate.
-2. Open **Evidence** on `plan_wire.rs`. A live Cypher query finds **13 commits** that touched both. Try **Add to change** to rerank the remaining files. **Tests** names what to check, and **Copy for agent** includes the supporting commit IDs.
-3. Open **Memory** to distinguish illustrative notes from lessons mined from Git. One follow-up touched a missing partner 27 hours later.
-4. Open **Commit replay**. Guess the hidden file, reveal the commit, then filter for **Top-five misses**. The same Rust code that powers the CLI recomputes each prediction in your browser.
-5. **Graph explorer** opens the symbol and memory projection. Run Cypher, search active lessons by meaning, or replay corrections with the time slider.
+2. Open **Evidence** on `plan_wire.rs`. A live Cypher query finds **13 commits** that touched both. Use **Add to change** to rerank the remaining files, then reset. **Tests** names what to check, and **Copy for agent** includes the supporting commit IDs.
+3. Choose **Rewind 27 hours** on the default map. The graph rolls back to the parent of a real pull request. Pick which of six files changed in the next linked fix, then **Reveal the follow-up**.
+4. **Validation** lets you rerun 505 predictions on four other projects. Select a project, inspect misses and open the graph behind any prediction.
+5. Back in **Change review**, record a lesson in **Memory**. Correct it and check the history. **Graph explorer** lets you run Cypher and search lessons by meaning.
+
+## The file the model ranked 58th
+
+The [original refactor](https://github.com/relatedb/relate/commit/e0b6ad7ff8a541774173d89f60a7e9ad479254e6) changed 36 files. On the parent graph the model put `plan_keys.rs` at #58, well below the 25 suggestions shown in review. A separate graph rule surfaced it among six Git-only alerts. Two earlier commits linked it to the query-plan producer. The [follow-up](https://github.com/relatedb/relate/commit/33809c47e0d73821c92d01245579e6222967c917) changed that file 27 hours later.
+
+![The original diff reviewed against its parent graph, with the linked follow-up revealed](docs/img/rewind.png)
+
+We selected this case retrospectively. The model was fitted later. To test whether the idea transfers, we froze the model and rebuilt **120 historical graphs** from scratch on serde_json, Flask, Chi and Ky. The browser can rerun every prediction. The target commit and later changes stay out of each graph.
+
+| Five guesses per hidden path | Found out of 505 | Recall |
+|---|---:|---:|
+| Imports alone | 107 | 21.2% |
+| Git alone | 227 | 45.0% |
+| RepoCortex model | **247** | **48.9%** |
+
+Git alone won on Ky and Chi. All 17 new paths count as misses. [Inspect the per-project breakdown, underlying data and reproduction commands](docs/VALIDATION.md).
+
+## A separate blind replay on Relate
+
+Choose **Commit replay** and guess a missing file. Filter to **Top-five misses** to see where the model struggles.
 
 ![Blind leave-one-out replay with a prediction and import-only comparison](docs/img/commit-replay.png)
 
@@ -40,6 +60,25 @@ cargo build --release --locked
 Open the repository menu in the browser and choose **Open review.json**. The snapshot command builds a temporary Relate store, mines Git history and selects tracked changes against HEAD. It reports unindexed paths separately. Untracked files are outside the default diff. For a clean checkout, replace the sample file or paste paths from `git diff --name-only A..B`. The command refuses to overwrite an existing export. Private snapshots can contain paths, signatures, authors, commit subjects and lesson text. Keep them local.
 
 For persistent agent integration, run `cargo install --path . --locked` here and `repocortex init` at a fresh repository root. It creates `.repocortex/cortex.rl` and merges Claude Code hook and MCP settings. `--no-config` skips configuration. **Index and init rebuild the selected store.** Use `snapshot` for a disposable review or `export-web --db PATH --out FILE` to preserve an existing store and its lessons.
+
+### Review a pull request
+
+```sh
+./target/release/repocortex pr /path/to/repo --base origin/main --head HEAD --snapshot pr.json > review.md
+```
+
+The two committed refs must exist locally. The command finds their merge base, builds a temporary Relate store there and compares the branch to that base. It prints Markdown, or structured output with `--json`. No checkout changes, PR comments or network service are needed. Open `pr.json` from the repository menu and select **PR** to see callers of edited declarations. Try the bundled example under **Review an entire pull request**.
+
+The caller check matches the first line of an indexed declaration to removed or replaced lines, then follows incoming CALLS edges. It can miss body-only edits and changes to later lines in multiline signatures. It suggests places to check, without claiming a caller is broken. New and unsupported paths are listed separately.
+
+### Take the browser demo offline
+
+After `npm ci` and `npm run build` in `web`, run these from the repository root. The first command packages the browser app, both WebAssembly modules, source licenses and the bundled datasets. The resulting file needs Python 3 and a browser. It serves the app only on loopback. Stop with Ctrl+C. Keep using the same port to retain browser-local lessons.
+
+```sh
+python3 scripts/package-demo.py RepoCortex.pyz
+python3 RepoCortex.pyz --port 4198
+```
 
 ## Reproduce the result
 
@@ -313,6 +352,7 @@ relate info --database data/relate-repo.rl
 | `src/swarm.rs` | N-thread transactional writer bench + Cypher verification + latency percentiles |
 | `src/mine.rs` | Mines lessons from git history: reverts, fix-ups, missed partners, ticket arcs, churn, with provenance and real-time supersession |
 | `src/seed.rs` | Deterministic demo memory: 16 lessons by 4 simulated agents about real relatedb/relate files and symbols, with 4 later corrections (these are illustrative RepoCortex demo notes, not statements by the Relate maintainers) |
+| `src/history.rs` | Git merge-base reviews, declaration and caller checks, isolated historical evaluations |
 | `src/export.rs` | Core-subgraph JSON export for the browser |
 | `tests/integration.rs` | 10 end-to-end tests on temp `.rl` files: real git fixture (Rust + Python + TS), supersession atomicity + rollback, all queries, MCP handler + stdio transport + shared-file lease behaviour, 4-thread swarm, export/compaction, review + backtest + the Claude Code hook binary |
 | `web/` | TypeScript, Vite, Lucide, Geist, Relate WASM and a second WASM module compiled from the Rust ranker |

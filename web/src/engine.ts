@@ -31,6 +31,19 @@ export interface Review {
   test_plan: { tests: { file: string; links: Proof[] }[]; unmatched: string[] };
   warnings: Warning[];
 }
+export interface Impact {
+  file: string;
+  name: string;
+  line: number;
+  callers: { file: string; name: string; line: number; included: boolean }[];
+}
+export interface Note {
+  file: string;
+  summary: string;
+  severity: string;
+  id: string;
+  at: string;
+}
 interface Warning {
   file: string;
   summary: string;
@@ -64,8 +77,11 @@ export interface Seed {
   files?: { path: string }[];
   revisions: Revision[];
   lessons: (Warning & { id: string; closedAt: string | null })[];
+  notes?: Note[];
   trials: Entry[];
   meta: {
+    range?: { base: string; head: string; impacts: Impact[] };
+    original_changes?: string[];
     changed?: string[];
     skipped?: string[];
     full_store: { nodes: number; edges: number };
@@ -77,11 +93,15 @@ WHERE c.size <= 40
 RETURN c.sha AS sha, c.message AS message, c.date AS date
 ORDER BY c.seq DESC`;
 
+export const CORRECT_QUERY = `MATCH (n:Lesson {id:$id}),(old:Lesson {id:$old})
+SET old.closedAt=$at
+CREATE (n)-[:SUPERSEDES]->(old)`;
+
 export const WARNING_QUERY = `MATCH (l:Lesson)-[:APPLIES_TO]->(f:File)
 WHERE f.path IN $files AND l.closedAt IS NULL
 RETURN f.path AS file, l.summary AS summary, l.severity AS severity,
        l.source AS source, l.commits AS commits
-ORDER BY severity, file`;
+ORDER BY CASE l.source WHEN 'reviewer' THEN 0 ELSE 1 END, severity, file`;
 
 export async function boot() {
   const [seed] = await Promise.all([
@@ -92,10 +112,20 @@ export async function boot() {
     initModel(),
     initRelate({ module_or_path: wasmUrl }),
   ]);
-  return new Engine(seed);
+  const engine = new Engine(seed);
+  engine.storage = "repocortex.notes.1." + seed.snapshot.commits.at(-1)?.[0];
+  try {
+    const saved = JSON.parse(localStorage.getItem(engine.storage) ?? "[]");
+    if (Array.isArray(saved)) for (const n of saved) engine.record(n);
+  } catch {
+    engine.storage = "";
+  }
+  return engine;
 }
 
 export class Engine {
+  storage = "";
+  notes: Note[] = [];
   db: RelateDb;
   model: Ranker;
   constructor(public seed: Seed) {
@@ -130,6 +160,9 @@ export class Engine {
     this.query(
       "CREATE CONSTRAINT commit_sha FOR (c:Commit) REQUIRE c.sha IS UNIQUE",
     );
+    this.query(
+      "CREATE CONSTRAINT lesson_id FOR (l:Lesson) REQUIRE l.id IS UNIQUE",
+    );
     this.db.begin();
     try {
       this.query("UNWIND $rows AS path CREATE (:File {path:path})", {
@@ -158,6 +191,73 @@ export class Engine {
       this.close();
       throw e;
     }
+    try {
+      for (const n of seed.notes ?? []) this.record(n);
+    } catch (e) {
+      this.close();
+      throw e;
+    }
+  }
+  record(note: Note) {
+    if (
+      !this.seed.snapshot.paths.includes(note.file) ||
+      typeof note.summary !== "string" ||
+      !note.summary.trim() ||
+      note.summary.length > 800 ||
+      !["high", "medium", "low"].includes(note.severity) ||
+      typeof note.id !== "string" ||
+      !note.id.startsWith("reviewer-") ||
+      !Number.isFinite(Date.parse(note.at))
+    )
+      throw Error("Invalid review note");
+    const old = [...this.notes].reverse().find((n) => n.file === note.file);
+    this.db.begin();
+    try {
+      this.query(
+        `MATCH (f:File {path:$file})
+        CREATE (:Lesson {id:$id,source:'reviewer',severity:$severity,summary:$summary,recordedAt:$at,commits:[]})-[:APPLIES_TO]->(f)`,
+        note,
+      );
+      if (old)
+        this.query(CORRECT_QUERY, { id: note.id, old: old.id, at: note.at });
+      this.db.commit();
+      this.notes.push(note);
+    } catch (e) {
+      this.db.rollback();
+      throw e;
+    }
+  }
+  remember(file: string, summary: string, severity: string) {
+    this.record({
+      file,
+      summary: summary.trim(),
+      severity,
+      at: new Date().toISOString(),
+      id: "reviewer-" + crypto.randomUUID(),
+    });
+    if (this.storage)
+      try {
+        localStorage.setItem(this.storage, JSON.stringify(this.notes));
+      } catch {
+        this.storage = "";
+      }
+  }
+  clearNotes() {
+    this.query("MATCH (l:Lesson {source:'reviewer'}) DETACH DELETE l");
+    this.notes = [];
+    if (this.storage)
+      try {
+        localStorage.removeItem(this.storage);
+      } catch {
+        this.storage = "";
+      }
+  }
+  timeline(file: string) {
+    return this.query<{ at: string; summary: string; closed: string | null }>(
+      `MATCH (n:Lesson {source:'reviewer'})-[:APPLIES_TO]->(f:File {path:$file})
+      RETURN n.summary AS summary,n.recordedAt AS at,n.closedAt AS closed ORDER BY at DESC`,
+      { file },
+    );
   }
   query<T>(cypher: string, params: object = {}): T[] {
     const env = parseEnvelope(this.db.execute(cypher, JSON.stringify(params)));
@@ -169,6 +269,14 @@ export class Engine {
     result.warnings = this.query(WARNING_QUERY, { files: result.watch });
     if (result.warnings.some((w) => ["critical", "high"].includes(w.severity)))
       result.verdict = "REVIEW";
+    if (
+      result.verdict === "OK" &&
+      (this.seed.meta.skipped?.length ||
+        this.seed.meta.range?.impacts.some((i) =>
+          i.callers.some((c) => !files.includes(c.file)),
+        ))
+    )
+      result.verdict = "CHECK";
     return result;
   }
   evidence(a: string, b: string) {

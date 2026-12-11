@@ -13,7 +13,7 @@
 | Layer | Data and computation |
 |---|---|
 | Native Relate | The persisted [store](../data/relate-repo.rl) contains files, symbols, commits, authors, episodes and lessons. [Corpus::load](../src/review.rs) uses Cypher to project the full paths, directed imports, file-level calls and ordered commit membership. |
-| Review | [Engine](../web/src/engine.ts) rebuilds files, commits, MODIFIED and active or superseded lessons in an in-memory Relate database. The two query constants power the evidence and memory views. |
+| Review | [Engine](../web/src/engine.ts) rebuilds files, commits, MODIFIED and active or superseded lessons in an in-memory Relate database. Parameterized Cypher powers the evidence and memory views. |
 | Rust WebAssembly | [The binding](../rank-wasm/src/lib.rs) compiles the same features, frozen trees, pair evidence, test selection and replay as native. It reads a compact projection with sorted path IDs and undirected file-level calls. No ranking service runs behind the UI. |
 | Graph explorer | A separate Relate instance hydrates the smaller symbol graph, vector index and lesson timeline. Its query editor and quick review operate on that projection. It always displays the bundled repository. |
 | Replay | The export includes an ordered ledger of native model and import ranks. Selecting a trial rebuilds its earlier history and runs inference again. The answer is excluded from the input. A mismatch is surfaced on reveal. The outcomes matrix includes misses, so use a random trial for a blind exercise. |
@@ -42,6 +42,14 @@ npm run test:browser
 ```
 
 `npm run test:ranker` checks the bundled fixture. Keep custom snapshots separate. The test asserts native review parity for single, multiple and unknown files, including evidence and test selection. It also runs all 532 replay cases through WebAssembly. Both crates pin the same math library because small platform-specific rounding differences at tree thresholds can change ranks.
+
+## From one review to the next
+
+**Memory → Record lesson** adds one reviewer note per file alongside any mined and agent lessons. On correction, the browser creates a new Lesson connected to its file, closes the old revision and adds SUPERSEDES in the same Relate transaction. The active warning query filters out closed notes. The review includes the latest advice and a high-priority note raises the verdict. **History & corrections** shows prior revisions.
+
+The bundled project saves reviewer changes to local storage on this browser origin, scoped by its latest indexed SHA. Other snapshots use tab memory. **Save snapshot** writes a portable JSON file containing the full review projection, current selection and note history. Opening it replays the transactions in sequence. **Clear my lessons** removes reviewer notes from the open graph, including their history. It does not modify exported files or native stores.
+
+**Rewind 27 hours** loads a separate parent projection. **Review the original PR** opens its caller report. The bundled historical projections intentionally omit author metadata, commit subjects and lesson content. [Validation](VALIDATION.md) explains the other projects and how to check the benchmark.
 
 ## Privacy and limits
 

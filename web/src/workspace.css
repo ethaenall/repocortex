@@ -1683,3 +1683,207 @@ summary {
 .indirect code {
   color: var(--soft);
 }
+.memory-actions {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  margin-bottom: 12px;
+  flex-wrap: wrap;
+}
+.memory-actions .outline,
+.modal-body .solid,
+.modal-body .outline {
+  padding-inline: 14px;
+}
+#lessonForm label {
+  display: block;
+  margin-bottom: 16px;
+  font-weight: 520;
+}
+#lessonForm select,
+#lessonForm textarea {
+  display: block;
+  max-width: 100%;
+  margin-top: 8px;
+  width: 100%;
+  border-radius: 8px;
+  background: #0b1016;
+  border: 1px solid #384355;
+  padding: 11px;
+  color: var(--text);
+  font: inherit;
+  font-weight: 420;
+  line-height: 1.5;
+}
+.note p {
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+.branch {
+  background: #102d28;
+  color: var(--mint);
+  padding-inline: 9px;
+}
+#noteError {
+  color: var(--orange);
+}
+@media (min-width: 621px) {
+  .projects button > span:first-child {
+    width: 140px;
+  }
+}
+@media (max-width: 620px) {
+  .projects small {
+    font-size: 10px;
+  }
+}
+@media (min-width: 961px) and (max-height: 930px) {
+  .lab {
+    padding-block: 24px;
+  }
+  .results {
+    margin: 16px 0;
+    padding-block: 16px;
+  }
+  .projects button {
+    padding-block: 9px;
+  }
+}
+.rewind {
+  margin-left: auto;
+  color: #ffc08d;
+  font-size: 12px;
+  font-weight: 530;
+  padding: 7px 10px;
+  border: 1px solid #6c462c;
+  border-radius: 8px;
+  background: #2d211a;
+}
+.rewind:hover {
+  background: #442918;
+}
+.incident h1 {
+  margin-top: 9px;
+  font-size: clamp(24px, 2.35vw, 38px);
+}
+.incident .changes a {
+  margin-left: auto;
+  font-size: 13px;
+}
+.incident .maphead p {
+  display: block;
+  max-width: 64ch;
+}
+.incident .partner-row {
+  grid-template-columns: minmax(0, 1fr) 0 43px 15px;
+}
+.incident .detail p {
+  margin: 10px 0;
+}
+.incident .caveat {
+  font-size: 12px;
+  color: var(--dim);
+}
+.incident #decision a {
+  flex: 1;
+  border-radius: 8px;
+  font-size: 13px;
+}
+.proof-links {
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
+  font: 12px var(--mono);
+}
+.timeaxis {
+  display: flex;
+  align-items: center;
+  margin: 16px 5% 28px;
+  color: var(--soft);
+  font-size: 13px;
+  gap: 15px;
+}
+.timeaxis i {
+  height: 1px;
+  flex: 1;
+  background: #49626a;
+  position: relative;
+}
+.timeaxis i:after {
+  content: "";
+  position: absolute;
+  background: var(--mint);
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  right: 0;
+  top: -3px;
+  box-shadow: 0 0 13px #66ecc4a3;
+}
+.timeaxis span {
+  display: block;
+  margin-bottom: 5px;
+  font-size: 12px;
+}
+.timeaxis a {
+  font: 13px var(--mono);
+  gap: 4px;
+}
+@media (max-width: 620px) {
+  .rewind {
+    font-size: 11px;
+    padding: 4px 6px;
+    margin-left: 0;
+  }
+  .timeaxis {
+    gap: 5px;
+    margin-block: 8px 14px;
+  }
+  .timeaxis a {
+    font-size: 11px;
+  }
+  .timeaxis i:after {
+    display: none;
+  }
+  .incident h1 {
+    font-size: 22px;
+  }
+  .incident .visual {
+    height: 610px;
+  }
+  .incident .maphead p {
+    font-size: 13px;
+  }
+  .incident .changes a {
+    font-size: 11px;
+  }
+  .incident .changes button {
+    font-size: 12px;
+  }
+  .incident #decision a {
+    font-size: 12px;
+  }
+}
+@media (min-width: 961px) and (max-height: 840px) {
+  .incident .partner-row {
+    min-height: 34px;
+  }
+  .incident .detail {
+    margin-top: 9px;
+    padding-top: 9px;
+  }
+}
+.sample {
+  margin-top: 13px;
+  font-size: 13px;
+}
+.stripes i:hover {
+  outline: 2px solid white;
+  z-index: 2;
+}
+.modal-body details {
+  margin: 13px 0;
+}
+.modal-body summary {
+  cursor: pointer;
+}

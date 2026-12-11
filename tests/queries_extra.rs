@@ -390,7 +390,7 @@ fn query_edge_cases_for_the_cli() {
 
 // ------------------------------------------------------------------ latency
 
-/// Latency/size probe on a /tmp copy of the real store:
+/// Latency/size probe on a disposable copy of the real store:
 /// `cargo test --release --test queries_extra -- --ignored --nocapture`.
 #[test]
 #[ignore]
@@ -399,9 +399,8 @@ fn mcp_latency_probe_on_real_store() {
     if !Path::new(src).exists() {
         return;
     }
-    std::fs::create_dir_all("/tmp/mcpq").unwrap();
-    let path = "/tmp/mcpq/probe.rl".to_string();
-    let _ = std::fs::remove_file(&path);
+    let scratch = tempfile::tempdir().unwrap();
+    let path = scratch.path().join("probe.rl").to_string_lossy().into_owned();
     std::fs::copy(src, &path).unwrap();
     let ms = |t: Instant| t.elapsed().as_secs_f64() * 1e3;
     let mut server = mcp::McpServer::new(mcp::Store::Path(path.clone())).with_writer_idle(Duration::from_millis(500));

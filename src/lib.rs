@@ -15,3 +15,4 @@ pub mod review;
 pub mod seed;
 pub mod setup;
 pub mod swarm;
+pub mod history;

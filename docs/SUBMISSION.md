@@ -1,6 +1,6 @@
 # RepoCortex
 
-**A pre-commit review for coding agents that finds the files a diff left behind.**
+**What did your coding agent forget to change?**
 
 ## Why build it?
 
@@ -10,14 +10,18 @@ RepoCortex uses those relationships to suggest what to inspect, show the commits
 
 ## What makes this testable?
 
-Commit replay hides a file from a real commit and asks where the model ranks it. Anyone can inspect hits and misses. Across 532 trials from 60 eligible Relate commits, the frozen model put the missing file in its first five suggestions 276 times, versus 115 for imports alone. Git signals stop before the commit. Code links and paths come from the present-day index, which gives the experiment some hindsight. These are file-recovery results on one project.
+Try **Rewind 27 hours**. We rebuilt the parent graph of Relate PR #382 and asked which files belonged in the review. The model ranked `plan_keys.rs` 58th. The independent Git-only rule flagged it in a list of six. A follow-up touched the file 27 hours later. Both commits and the older evidence are linked. We chose this example retrospectively.
+
+Then open **Validation**. The frozen Rust model recovered **247 of 505** hidden paths in five guesses, compared with 227 using Git alone and 107 using imports alone. We rebuilt the graph for each of 120 commits across [four other projects](VALIDATION.md). Git alone did better on two. Every trial, including misses and newly added files, can be inspected and rerun in the browser.
+
+For your own branch, `repocortex pr` resolves the merge base, inspects edited declaration lines and follows incoming calls to files outside your diff. Open the result in the browser, add a reviewer lesson, correct it and export the history for the next review.
 
 ## What runs where?
 
 - **Relate 1.6** powers the embedded graph, parameterized Cypher traversals, transactions, temporal corrections, filtered vector search and browser-side evidence queries. The repository includes a real [.rl store](../data/relate-repo.rl).
 - **Rust** handles indexing, Git mining, the 18-feature boosted model, the MCP server and the test planner. The same ranking source compiles to WebAssembly with wasm-bindgen.
 - **TypeScript and Vite** power the interface. The map uses SVG, with Canvas in the graph explorer. Lucide supplies icons and Fontsource supplies Geist and Geist Mono. Playwright, Chromium and FFmpeg were used for verification and the edited walkthrough.
-- **Data** comes from the open-source [relatedb/relate](https://github.com/relatedb/relate) project. The 106 Git-mined lessons and 16 illustrative seed lessons have separate provenance. The simulated notes are not statements from maintainers. Dependencies are listed in [Cargo.lock](../Cargo.lock), [the WebAssembly lockfile](../rank-wasm/Cargo.lock) and [the web lockfile](../web/package-lock.json).
-- **AI assistance** was substantial. Claude Opus generated the original implementation. OpenAI Codex developed the expanded review and replay workflows, shared Rust/WebAssembly implementation, visual design, verification, documentation and edited demo. Runtime inference uses local decision trees and deterministic feature hashing. No external model, subscription or API key is required.
+- **Data** comes from the open-source [relatedb/relate](https://github.com/relatedb/relate) project and derived historical graphs for serde-rs/json, pallets/flask, go-chi/chi and sindresorhus/ky. The [validation notes](VALIDATION.md) link the exact commits and [licenses](../web/public/licenses). The 106 Git-mined lessons and 16 illustrative seed lessons have separate provenance. The simulated notes are not statements from maintainers. Dependencies are listed in [Cargo.lock](../Cargo.lock), [the WebAssembly lockfile](../rank-wasm/Cargo.lock) and [the web lockfile](../web/package-lock.json).
+- **AI assistance** was substantial. Claude Opus generated the original implementation. OpenAI Codex developed the expanded review, replay, memory, PR analysis and historical validation workflows, shared Rust/WebAssembly implementation, visual design, verification, documentation and edited demo. Runtime inference uses local decision trees and deterministic feature hashing. No external model, subscription or API key is required.
 
 [Setup and verification](../README.md) · [Demo video](RepoCortex-demo.mp4) · [Detailed data flow](WORKSPACE.md)

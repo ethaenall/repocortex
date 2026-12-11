@@ -9,7 +9,9 @@ links`). Both models were fitted on older history and then frozen. The newest 60
 commits, the reported test window, were never used to choose features,
 parameters or weights.
 
-## The benchmark
+See [historical validation](VALIDATION.md) for a separate evaluation on four other projects using a fresh parent graph for every commit.
+
+## The Relate benchmark
 
 For each eligible commit (2–40 indexed files), hide one changed file and rank
 candidates from the rest. Co-change statistics are rebuilt only from commits

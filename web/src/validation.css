@@ -1,0 +1,379 @@
+.validation {
+  overflow: auto;
+  background: radial-gradient(ellipse at 20% 27%, #10222c66, transparent 55%);
+}
+.lab {
+  max-width: 1320px;
+  margin: auto;
+  display: grid;
+  grid-template-columns: minmax(0, 1.23fr) minmax(0, 1fr);
+  gap: clamp(35px, 5vw, 80px);
+  padding: clamp(24px, 4vh, 56px) 4%;
+  align-items: start;
+}
+.study h1 {
+  font-size: clamp(27px, 2.65vw, 38px);
+  letter-spacing: -0.045em;
+  margin: 13px 0 7px;
+}
+.study > p {
+  max-width: 54ch;
+  font-size: 15px;
+}
+.results,
+.run,
+.studytitle,
+.commitline,
+.projects button,
+.measures > div,
+.key,
+.pickers,
+.liveorder > div {
+  display: flex;
+  align-items: center;
+}
+.results {
+  gap: 6%;
+  margin: 28px 0;
+  padding: 23px 0;
+  border-block: 1px solid var(--line);
+}
+.headline strong {
+  font-size: clamp(44px, 4.4vw, 66px);
+  letter-spacing: -0.065em;
+  font-weight: 560;
+  color: var(--mint);
+  line-height: 1.05;
+}
+.headline span,
+.projects small {
+  display: block;
+  color: var(--soft);
+  font-size: 12px;
+  margin-top: 4px;
+}
+.measures {
+  flex: 1;
+}
+.measures > div {
+  gap: 10px;
+  font-size: 12px;
+  line-height: 2.1;
+}
+.measures b {
+  min-width: 83px;
+  font-weight: 500;
+}
+.measures span {
+  background: var(--line);
+  height: 7px;
+  flex: 1;
+  border-radius: 2px;
+}
+.measures i {
+  background: #7da9e8;
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+}
+.measures div:first-child i {
+  background: var(--mint);
+}
+.measures div:last-child i {
+  background: #98a4b6;
+}
+.measures em {
+  font: 12px var(--mono);
+  width: 52px;
+  text-align: right;
+}
+.studytitle,
+.projects button,
+.pickers {
+  justify-content: space-between;
+}
+.projects button {
+  width: 100%;
+  gap: 12px;
+  text-align: left;
+  margin: 4px 0;
+  padding: 11px 12px;
+  border-color: var(--line);
+  background: #121820;
+}
+.projects button[aria-pressed="true"],
+.projects button:hover {
+  border-color: #45957e;
+  background: #132524;
+}
+.projects button > span:first-child {
+  width: 120px;
+}
+.projects b {
+  font: 13px var(--mono);
+  width: 52px;
+  text-align: right;
+}
+.stripes {
+  display: flex;
+  gap: 0.65px;
+  flex: 1;
+  height: 27px;
+}
+.stripes i {
+  flex: 1;
+  background: #47576a;
+}
+.stripes .found {
+  background: #58dcb5;
+}
+.stripes .added {
+  background: var(--orange);
+}
+.stripes .point {
+  outline: 1px solid white;
+  height: 125%;
+  margin-top: -3px;
+  z-index: 1;
+}
+.key {
+  margin: 14px 0 22px;
+  gap: 14px;
+  font-size: 12px;
+  color: var(--soft);
+}
+.key span:last-child {
+  margin-left: auto;
+}
+.key span:not(:last-child):before {
+  display: inline-block;
+  content: "";
+  width: 7px;
+  height: 10px;
+  background: var(--mint);
+  margin-right: 6px;
+  border-radius: 1px;
+}
+.key span:nth-child(2):before {
+  background: #64758a;
+}
+.key span:nth-child(3):before {
+  background: var(--orange);
+}
+.run {
+  gap: 12px;
+  font-size: 12px;
+  color: var(--soft);
+  margin: 14px 0;
+}
+.run button {
+  padding-inline: 13px;
+}
+.run button:disabled {
+  opacity: 0.65;
+}
+.run a {
+  margin-left: auto;
+}
+.run [data-prev] svg {
+  transform: rotate(180deg);
+}
+.study details {
+  border-top: 1px solid var(--line);
+  padding-top: 13px;
+}
+.study summary {
+  cursor: pointer;
+}
+.experiment {
+  background: var(--panel);
+  border: 1px solid #293440;
+  padding: clamp(16px, 2vw, 32px);
+  border-radius: 16px;
+  box-shadow: 0 12px 40px #0002;
+}
+.experiment .studytitle span {
+  font: 12px var(--mono);
+  color: var(--soft);
+}
+.pickers {
+  margin: 16px 0;
+  padding: 3px;
+  background: #090e14;
+  border-radius: 9px;
+}
+.pickers button {
+  flex: 1;
+  color: var(--soft);
+  font-size: 12px;
+  padding: 0;
+  min-height: 32px;
+}
+.pickers button:disabled {
+  opacity: 0.45;
+}
+.pickers button[aria-pressed="true"] {
+  background: #26313d;
+  color: var(--text);
+}
+.commitline {
+  gap: 8px;
+  padding: 4px 0 20px;
+  margin-bottom: 20px;
+  border-bottom: 1px solid var(--line);
+  flex-wrap: wrap;
+}
+.commitline strong {
+  margin-right: auto;
+}
+.commitline a {
+  font: 12px var(--mono);
+  gap: 3px;
+}
+.clues {
+  max-height: 82px;
+  overflow: auto;
+  margin: 8px 0 20px;
+}
+.clues .full,
+.liveorder .full,
+.outcome .full {
+  color: var(--text);
+  font-size: 13px;
+  margin: 0;
+}
+.liveorder {
+  margin: 10px 0 15px;
+}
+.liveorder > div {
+  min-height: 37px;
+  gap: 12px;
+  border-bottom: 1px solid var(--line);
+}
+.liveorder span {
+  font: 12px var(--mono);
+  color: var(--dim);
+}
+.liveorder .found * {
+  color: var(--mint);
+}
+.liveorder svg {
+  margin-left: auto;
+}
+.outcome {
+  background: #271e19;
+  border: 1px solid #553720;
+  border-radius: 9px;
+  padding: 14px;
+}
+.outcome .eyebrow {
+  color: var(--orange);
+  margin-bottom: 8px;
+}
+.outcome.win {
+  background: #0e2623;
+  border-color: #245245;
+}
+.outcome.win .eyebrow {
+  color: var(--mint);
+}
+.outcome p {
+  margin: 7px 0 0;
+  font-size: 12px;
+}
+.experiment .run {
+  margin: 20px 0 0;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .measures i {
+    animation: expand 0.38s cubic-bezier(0.18, 0.8, 0.22, 1);
+    transform-origin: left;
+  }
+  @keyframes expand {
+    from {
+      transform: scaleX(0.01);
+    }
+  }
+}
+@media (max-width: 1110px) {
+  nav a svg {
+    display: none;
+  }
+  .repo {
+    max-width: 160px;
+  }
+  .lab {
+    gap: 24px;
+    padding-inline: 2.5%;
+  }
+}
+@media (max-width: 960px) {
+  .lab {
+    display: block;
+    max-width: 680px;
+    padding-inline: 4%;
+  }
+  .experiment {
+    margin-top: 20px;
+  }
+}
+@media (max-width: 620px) {
+  .nav-long {
+    display: none;
+  }
+  .results {
+    display: block;
+    margin: 16px 0;
+    padding: 14px 0;
+  }
+  .headline {
+    display: flex;
+    align-items: baseline;
+    gap: 12px;
+    margin-bottom: 10px;
+  }
+  .projects button {
+    gap: 6px;
+    padding-inline: 8px;
+  }
+  .projects button > span:first-child {
+    width: 105px;
+  }
+  .projects small {
+    font-size: 11px;
+  }
+  .key {
+    font-size: 11px;
+    gap: 9px;
+  }
+  .key span:last-child {
+    display: none;
+  }
+  .run {
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+  .experiment .run a {
+    margin-left: 0;
+  }
+  .commitline strong {
+    width: 100%;
+  }
+  .stripes {
+    gap: 0;
+  }
+  .study > p {
+    font-size: 14px;
+  }
+}
+@media (max-width: 370px) {
+  header nav a {
+    font-size: 11px;
+  }
+  .experiment .run {
+    gap: 6px;
+  }
+  .experiment .run button {
+    padding-inline: 9px;
+  }
+}
