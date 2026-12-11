@@ -2062,3 +2062,75 @@ summary {
     font-size: 10px;
   }
 }
+
+.liveProof {
+  color: var(--mint);
+  border: 1px solid #28554c;
+  background: #102a27;
+  font-size: 12px;
+  font-weight: 560;
+  padding: 7px 11px;
+  border-radius: 8px;
+}
+.liveProof:hover {
+  background: #163b35;
+}
+.junit {
+  padding: 16px 0;
+  border-bottom: 1px solid var(--line);
+  margin-bottom: 16px;
+}
+.junit .eyebrow {
+  color: var(--mint);
+  margin-bottom: 8px;
+}
+.junit p,
+.junit strong {
+  font-size: 13px;
+  line-height: 1.5;
+  margin-bottom: 9px;
+}
+.junit button[data-failure] {
+  width: 100%;
+  justify-content: flex-start;
+  margin: 3px 0;
+  overflow-wrap: anywhere;
+  text-align: left;
+}
+.junit b {
+  margin-left: auto;
+  color: var(--mint);
+}
+.junit a {
+  font-size: 12px;
+}
+#reportError {
+  color: #ff9389;
+  font-size: 13px;
+}
+@media (max-width: 660px) {
+  .liveProof,
+  .changes .rewind {
+    margin-left: 0;
+    font-size: 11px;
+    padding: 6px 8px;
+    gap: 5px;
+    min-height: 34px;
+  }
+}
+@media (max-width: 365px) {
+  .changes .rewind svg {
+    display: none;
+  }
+}
+.skip:not(:focus) {
+  clip-path: inset(50%);
+  pointer-events: none;
+}
+.junit {
+  overflow-wrap: anywhere;
+}
+.junit button[data-failure] b {
+  white-space: nowrap;
+  font-size: 11px;
+}

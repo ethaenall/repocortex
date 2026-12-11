@@ -246,6 +246,24 @@ pub fn pr(
     max_commits: usize,
     out: Option<&Path>,
 ) -> Result<Json> {
+    pr_with_tests(root, base, head, max_commits, out, TestInput::default())
+}
+
+#[derive(Default)]
+pub struct TestInput<'a> {
+    pub failed: &'a [String],
+    pub junit: Option<&'a str>,
+    pub rerun: Option<&'a str>,
+}
+
+pub fn pr_with_tests(
+    root: &Path,
+    base: &str,
+    head: &str,
+    max_commits: usize,
+    out: Option<&Path>,
+    tests: TestInput<'_>,
+) -> Result<Json> {
     ensure!(max_commits > 0, "Positive history limit required");
     let target = resolve(root, base)?;
     let head = resolve(root, head)?;
@@ -265,7 +283,14 @@ pub fn pr(
             ..Default::default()
         },
     )?;
-    let mut result = review::review(&mut c, &diff)?;
+    let mut result = review::review_tests(
+        &mut c,
+        &diff,
+        tests.failed,
+        tests.junit,
+        tests.rerun,
+        &mut None,
+    )?;
     let known: Vec<String> = serde_json::from_value(result["files"].clone())?;
     let mut impacts = vec![];
     let hunk = regex::Regex::new(r"(?m)^@@ -(\d+)(?:,(\d+))? \+")?;
@@ -373,6 +398,62 @@ pub fn markdown(r: &Json) -> String {
         ),
         String::new(),
     ];
+    if let Some(j) = r.get("junit") {
+        lines.push(format!(
+            "**JUnit** · {} passed, {} failed, {} skipped, {} failures without a file match",
+            j["passed"], j["failed"], j["skipped"], j["unmatched"]
+        ));
+        if j["comparison"].is_object() {
+            let d = &j["comparison"];
+            lines.push(format!(
+                "Rerun · {} now passing, {} still failing, {} new failures, {} unverified",
+                d["fixed"], d["still_failing"], d["new_failures"], d["unverified"]
+            ));
+        }
+        lines.push(String::new());
+    }
+    if let Some(d) = r
+        .get("diagnosis")
+        .filter(|d| d["matched_files"] != 0 || d["unknown_inputs"] != 0)
+    {
+        lines.push(format!(
+            "### Failure evidence · {} matched test files, {} unknown",
+            d["matched_files"], d["unknown_inputs"]
+        ));
+        for f in items(&d["inspect"]) {
+            lines.push(format!("- [ ] Inspect {}", code(&f)));
+        }
+        for row in items(&d["top"]) {
+            let commits = items(&row["commits"]);
+            if !commits.is_empty() {
+                lines.push(format!(
+                    "- {} · {} shared commits with {} · latest {}",
+                    code(&row["file"]),
+                    commits.len(),
+                    items(&row["tests"])
+                        .iter()
+                        .map(code)
+                        .collect::<Vec<_>>()
+                        .join(", "),
+                    code(&commits[0])
+                ));
+            }
+            for route in items(&row["import_paths"]) {
+                lines.push(format!(
+                    "- Import path · {}",
+                    items(&route)
+                        .iter()
+                        .map(code)
+                        .collect::<Vec<_>>()
+                        .join(" → ")
+                ));
+            }
+        }
+        for f in items(&d["unexplained"]) {
+            lines.push(format!("- No link in the top five for {}", code(&f)));
+        }
+        lines.push(String::new());
+    }
     for file in items(&r["files"]) {
         lines.push(format!("- {}", code(&file)));
     }

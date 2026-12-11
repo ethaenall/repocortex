@@ -13,6 +13,8 @@ jobs:
         with: { node-version: 22 }
       - name: Check shared model and embedding parity
         run: cd web && npm run test:embed && npm run test:ranker
+      - name: Replay failing changes on their parent graphs
+        run: cd web && node scripts/omissions.mjs
       - name: smoke the committed store
         run: |
           ./target/release/repocortex query stats

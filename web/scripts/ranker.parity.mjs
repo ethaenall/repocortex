@@ -19,7 +19,16 @@ for (const files of [
   const native = JSON.parse(
     execFileSync(
       bin,
-      ["query", "--db", "../data/relate-repo.rl", "--json", "review", ...files],
+      [
+        "query",
+        "--db",
+        "../data/relate-repo.rl",
+        "--json",
+        "review",
+        "--failed-test",
+        "relate/relate/src/plan_node/subject_test.rs",
+        ...files,
+      ],
       { encoding: "utf8" },
     ),
   );
@@ -28,7 +37,18 @@ for (const files of [
     JSON.parse(ranker.local(JSON.stringify(files))),
     native.local,
   );
+  const picks = wasm.local.top.map((row) => row.file);
+  assert.deepEqual(
+    JSON.parse(
+      ranker.diagnose(
+        JSON.stringify(picks),
+        JSON.stringify(["relate/relate/src/plan_node/subject_test.rs"]),
+      ),
+    ),
+    native.diagnosis,
+  );
   for (const key of [
+    "local",
     "files",
     "likely_missing",
     "hidden_partners",

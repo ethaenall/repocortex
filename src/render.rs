@@ -1090,6 +1090,69 @@ fn review_view(s: &Style, v: &Json) -> String {
     if let Some(u) = v["unknown_files"].as_array().filter(|a| !a.is_empty()) {
         o += &s.dim(&format!("    ({} file(s) not in the index: {})\n", u.len(), trunc(&st(&Json::Array(u.clone())), s.width().saturating_sub(40))));
     }
+    if let Some(j) = v.get("junit") {
+        o += &rule_with(
+            s,
+            &s.cyan("JUnit"),
+            &format!(
+                "{} passed · {} failed · {} skipped · {} unmatched failures",
+                j["passed"], j["failed"], j["skipped"], j["unmatched"]
+            ),
+        );
+        if j["comparison"].is_object() {
+            let d = &j["comparison"];
+            o += &format!(
+                "  {} now passing · {} still failing · {} new failures · {} unverified\n",
+                d["fixed"], d["still_failing"], d["new_failures"], d["unverified"]
+            );
+        }
+    }
+    if let Some(d) = v
+        .get("diagnosis")
+        .filter(|v| v["matched_files"] != 0 || v["unknown_inputs"] != 0)
+    {
+        o += &rule_with(
+            s,
+            &s.cyan("Failure evidence"),
+            &format!(
+                "{} matched test files · {} unknown",
+                d["matched_files"], d["unknown_inputs"]
+            ),
+        );
+        for f in d["inspect"].as_array().into_iter().flatten() {
+            o += &format!("  {} {}\n", s.bold("Inspect"), s.accent(&st(f)));
+        }
+        for r in d["top"].as_array().into_iter().flatten() {
+            let commits = r["commits"].as_array().unwrap();
+            let paths = r["import_paths"].as_array().unwrap();
+            if commits.is_empty() && paths.is_empty() {
+                continue;
+            }
+            o += &format!(
+                "  {} · {} joint commits · {} import paths\n",
+                st(&r["file"]),
+                commits.len(),
+                paths.len()
+            );
+            if let Some(path) = paths.first() {
+                o += &format!(
+                    "    {}\n",
+                    path.as_array()
+                        .unwrap()
+                        .iter()
+                        .map(st)
+                        .collect::<Vec<_>>()
+                        .join(" → ")
+                );
+            }
+            if let Some(sha) = commits.first() {
+                o += &format!("    latest {}\n", st(sha));
+            }
+        }
+        for f in d["unexplained"].as_array().into_iter().flatten() {
+            o += &format!("  No link among these five for {}\n", st(f));
+        }
+    }
     if v["local"]["fitted"] == true {
         o += &rule_with(s, &s.cyan("Repository fit"), &format!("{} examples from {} commits", v["local"]["samples"], v["local"]["commits"]));
         for (i, row) in v["local"]["top"].as_array().into_iter().flatten().enumerate() {

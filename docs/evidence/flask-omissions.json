@@ -1,0 +1,623 @@
+[
+  {
+    "case": 0,
+    "sha": "f2ef7a553e800989f5e7c4ed4487dfd011c6dd40",
+    "source": null,
+    "status": "pass",
+    "tests": 134,
+    "passed": 134,
+    "failures": 0,
+    "failed_files": []
+  },
+  {
+    "case": 0,
+    "sha": "f2ef7a553e800989f5e7c4ed4487dfd011c6dd40",
+    "source": "src/flask/app.py",
+    "status": "pass",
+    "tests": 134,
+    "passed": 134,
+    "failures": 0,
+    "failed_files": []
+  },
+  {
+    "case": 0,
+    "sha": "f2ef7a553e800989f5e7c4ed4487dfd011c6dd40",
+    "source": "src/flask/wrappers.py",
+    "status": "pass",
+    "tests": 134,
+    "passed": 134,
+    "failures": 0,
+    "failed_files": []
+  },
+  {
+    "case": 1,
+    "sha": "329c32b916938d33fec41f40eb7ed854bf0b3e2b",
+    "source": null,
+    "status": "pass",
+    "tests": 26,
+    "passed": 26,
+    "failures": 0,
+    "failed_files": []
+  },
+  {
+    "case": 1,
+    "sha": "329c32b916938d33fec41f40eb7ed854bf0b3e2b",
+    "source": "src/flask/app.py",
+    "status": "pass",
+    "tests": 26,
+    "passed": 26,
+    "failures": 0,
+    "failed_files": []
+  },
+  {
+    "case": 2,
+    "sha": "7689f98403e2c0b0bc8d1031e60f8cff2620e86a",
+    "source": null,
+    "status": "pass",
+    "tests": 182,
+    "passed": 182,
+    "failures": 0,
+    "failed_files": []
+  },
+  {
+    "case": 2,
+    "sha": "7689f98403e2c0b0bc8d1031e60f8cff2620e86a",
+    "source": "src/flask/cli.py",
+    "status": "pass",
+    "tests": 182,
+    "passed": 182,
+    "failures": 0,
+    "failed_files": []
+  },
+  {
+    "case": 2,
+    "sha": "7689f98403e2c0b0bc8d1031e60f8cff2620e86a",
+    "source": "src/flask/helpers.py",
+    "status": "pass",
+    "tests": 182,
+    "passed": 182,
+    "failures": 0,
+    "failed_files": []
+  },
+  {
+    "case": 2,
+    "sha": "7689f98403e2c0b0bc8d1031e60f8cff2620e86a",
+    "source": "src/flask/sessions.py",
+    "status": "pass",
+    "tests": 182,
+    "passed": 182,
+    "failures": 0,
+    "failed_files": []
+  },
+  {
+    "case": 3,
+    "sha": "89992954ec71b594b1b911f98977cdc8ad46a057",
+    "source": null,
+    "status": "pass",
+    "tests": 134,
+    "passed": 134,
+    "failures": 0,
+    "failed_files": []
+  },
+  {
+    "case": 3,
+    "sha": "89992954ec71b594b1b911f98977cdc8ad46a057",
+    "source": "src/flask/sansio/scaffold.py",
+    "status": "fail",
+    "tests": 134,
+    "passed": 133,
+    "failures": 1,
+    "failed_files": [
+      "tests/test_basic.py"
+    ]
+  },
+  {
+    "case": 4,
+    "sha": "7203feabf723edae0286ae5dc64fec8ac4c91735",
+    "source": null,
+    "status": "pass",
+    "tests": 133,
+    "passed": 133,
+    "failures": 0,
+    "failed_files": []
+  },
+  {
+    "case": 4,
+    "sha": "7203feabf723edae0286ae5dc64fec8ac4c91735",
+    "source": "src/flask/app.py",
+    "status": "fail",
+    "tests": 133,
+    "passed": 132,
+    "failures": 1,
+    "failed_files": [
+      "tests/test_basic.py"
+    ]
+  },
+  {
+    "case": 5,
+    "sha": "de8429ffda8cfb54db175529e2bae72a24e1fa7e",
+    "source": null,
+    "status": "pass",
+    "tests": 26,
+    "passed": 26,
+    "failures": 0,
+    "failed_files": []
+  },
+  {
+    "case": 5,
+    "sha": "de8429ffda8cfb54db175529e2bae72a24e1fa7e",
+    "source": "src/flask/testing.py",
+    "status": "fail",
+    "tests": 26,
+    "passed": 25,
+    "failures": 1,
+    "failed_files": [
+      "tests/test_testing.py"
+    ]
+  },
+  {
+    "case": 10,
+    "sha": "06ea505ce2b2042af26e96d35ebf159af7c0869d",
+    "source": null,
+    "status": "pass",
+    "tests": 10,
+    "passed": 10,
+    "failures": 0,
+    "failed_files": []
+  },
+  {
+    "case": 10,
+    "sha": "06ea505ce2b2042af26e96d35ebf159af7c0869d",
+    "source": "src/flask/ctx.py",
+    "status": "pass",
+    "tests": 10,
+    "passed": 10,
+    "failures": 0,
+    "failed_files": []
+  },
+  {
+    "case": 12,
+    "sha": "fbb6f0bc4c60a0bada0e03c3480d0ccf30a3c1df",
+    "source": null,
+    "status": "pass",
+    "tests": 267,
+    "passed": 267,
+    "failures": 0,
+    "failed_files": []
+  },
+  {
+    "case": 12,
+    "sha": "fbb6f0bc4c60a0bada0e03c3480d0ccf30a3c1df",
+    "source": "src/flask/app.py",
+    "status": "fail",
+    "tests": 267,
+    "passed": 266,
+    "failures": 1,
+    "failed_files": [
+      "tests/test_appctx.py"
+    ]
+  },
+  {
+    "case": 12,
+    "sha": "fbb6f0bc4c60a0bada0e03c3480d0ccf30a3c1df",
+    "source": "src/flask/ctx.py",
+    "status": "error",
+    "tests": 271,
+    "passed": 14,
+    "failures": 4,
+    "failed_files": [
+      "tests/test_appctx.py",
+      "tests/test_basic.py",
+      "tests/test_testing.py"
+    ]
+  },
+  {
+    "case": 12,
+    "sha": "fbb6f0bc4c60a0bada0e03c3480d0ccf30a3c1df",
+    "source": "src/flask/helpers.py",
+    "status": "error",
+    "tests": 0,
+    "passed": 0,
+    "failures": 0,
+    "failed_files": []
+  },
+  {
+    "case": 13,
+    "sha": "c17f379390731543eea33a570a47bd4ef76a54fa",
+    "source": null,
+    "status": "pass",
+    "tests": 130,
+    "passed": 130,
+    "failures": 0,
+    "failed_files": []
+  },
+  {
+    "case": 13,
+    "sha": "c17f379390731543eea33a570a47bd4ef76a54fa",
+    "source": "src/flask/app.py",
+    "status": "fail",
+    "tests": 130,
+    "passed": 128,
+    "failures": 2,
+    "failed_files": [
+      "tests/test_basic.py"
+    ]
+  },
+  {
+    "case": 13,
+    "sha": "c17f379390731543eea33a570a47bd4ef76a54fa",
+    "source": "src/flask/ctx.py",
+    "status": "fail",
+    "tests": 130,
+    "passed": 66,
+    "failures": 64,
+    "failed_files": [
+      "tests/test_basic.py"
+    ]
+  },
+  {
+    "case": 13,
+    "sha": "c17f379390731543eea33a570a47bd4ef76a54fa",
+    "source": "src/flask/sessions.py",
+    "status": "fail",
+    "tests": 130,
+    "passed": 129,
+    "failures": 1,
+    "failed_files": [
+      "tests/test_basic.py"
+    ]
+  },
+  {
+    "case": 13,
+    "sha": "c17f379390731543eea33a570a47bd4ef76a54fa",
+    "source": "src/flask/templating.py",
+    "status": "pass",
+    "tests": 130,
+    "passed": 130,
+    "failures": 0,
+    "failed_files": []
+  },
+  {
+    "case": 14,
+    "sha": "e82db2ca3a22c9614c1987392c9cfaa8c6ce99ad",
+    "source": null,
+    "status": "pass",
+    "tests": 265,
+    "passed": 265,
+    "failures": 0,
+    "failed_files": []
+  },
+  {
+    "case": 14,
+    "sha": "e82db2ca3a22c9614c1987392c9cfaa8c6ce99ad",
+    "source": "src/flask/sansio/app.py",
+    "status": "fail",
+    "tests": 265,
+    "passed": 263,
+    "failures": 2,
+    "failed_files": [
+      "tests/test_basic.py",
+      "tests/test_views.py"
+    ]
+  },
+  {
+    "case": 18,
+    "sha": "6a64969009bf1898bd302e6a9633f71942523f7f",
+    "source": null,
+    "status": "pass",
+    "tests": 15,
+    "passed": 13,
+    "failures": 0,
+    "failed_files": []
+  },
+  {
+    "case": 18,
+    "sha": "6a64969009bf1898bd302e6a9633f71942523f7f",
+    "source": "src/flask/app.py",
+    "status": "error",
+    "tests": 28,
+    "passed": 0,
+    "failures": 13,
+    "failed_files": [
+      "tests/test_reqctx.py",
+      "tests/test_subclassing.py"
+    ]
+  },
+  {
+    "case": 18,
+    "sha": "6a64969009bf1898bd302e6a9633f71942523f7f",
+    "source": "src/flask/ctx.py",
+    "status": "fail",
+    "tests": 15,
+    "passed": 0,
+    "failures": 13,
+    "failed_files": [
+      "tests/test_reqctx.py",
+      "tests/test_subclassing.py"
+    ]
+  },
+  {
+    "case": 18,
+    "sha": "6a64969009bf1898bd302e6a9633f71942523f7f",
+    "source": "src/flask/templating.py",
+    "status": "pass",
+    "tests": 15,
+    "passed": 13,
+    "failures": 0,
+    "failed_files": []
+  },
+  {
+    "case": 19,
+    "sha": "c2705ffd9ce1dc8476cb29eaf5ff5d4c719852d9",
+    "source": null,
+    "status": "pass",
+    "tests": 54,
+    "passed": 52,
+    "failures": 0,
+    "failed_files": []
+  },
+  {
+    "case": 19,
+    "sha": "c2705ffd9ce1dc8476cb29eaf5ff5d4c719852d9",
+    "source": "src/flask/app.py",
+    "status": "error",
+    "tests": 0,
+    "passed": 0,
+    "failures": 0,
+    "failed_files": []
+  },
+  {
+    "case": 19,
+    "sha": "c2705ffd9ce1dc8476cb29eaf5ff5d4c719852d9",
+    "source": "src/flask/cli.py",
+    "status": "pass",
+    "tests": 54,
+    "passed": 52,
+    "failures": 0,
+    "failed_files": []
+  },
+  {
+    "case": 19,
+    "sha": "c2705ffd9ce1dc8476cb29eaf5ff5d4c719852d9",
+    "source": "src/flask/ctx.py",
+    "status": "error",
+    "tests": 0,
+    "passed": 0,
+    "failures": 0,
+    "failed_files": []
+  },
+  {
+    "case": 19,
+    "sha": "c2705ffd9ce1dc8476cb29eaf5ff5d4c719852d9",
+    "source": "src/flask/debughelpers.py",
+    "status": "pass",
+    "tests": 54,
+    "passed": 52,
+    "failures": 0,
+    "failed_files": []
+  },
+  {
+    "case": 19,
+    "sha": "c2705ffd9ce1dc8476cb29eaf5ff5d4c719852d9",
+    "source": "src/flask/globals.py",
+    "status": "error",
+    "tests": 55,
+    "passed": 28,
+    "failures": 24,
+    "failed_files": [
+      "tests/test_appctx.py",
+      "tests/test_reqctx.py",
+      "tests/test_testing.py"
+    ]
+  },
+  {
+    "case": 19,
+    "sha": "c2705ffd9ce1dc8476cb29eaf5ff5d4c719852d9",
+    "source": "src/flask/helpers.py",
+    "status": "error",
+    "tests": 0,
+    "passed": 0,
+    "failures": 0,
+    "failed_files": []
+  },
+  {
+    "case": 19,
+    "sha": "c2705ffd9ce1dc8476cb29eaf5ff5d4c719852d9",
+    "source": "src/flask/json/__init__.py",
+    "status": "pass",
+    "tests": 54,
+    "passed": 52,
+    "failures": 0,
+    "failed_files": []
+  },
+  {
+    "case": 19,
+    "sha": "c2705ffd9ce1dc8476cb29eaf5ff5d4c719852d9",
+    "source": "src/flask/sansio/app.py",
+    "status": "pass",
+    "tests": 54,
+    "passed": 52,
+    "failures": 0,
+    "failed_files": []
+  },
+  {
+    "case": 19,
+    "sha": "c2705ffd9ce1dc8476cb29eaf5ff5d4c719852d9",
+    "source": "src/flask/sansio/scaffold.py",
+    "status": "pass",
+    "tests": 54,
+    "passed": 52,
+    "failures": 0,
+    "failed_files": []
+  },
+  {
+    "case": 19,
+    "sha": "c2705ffd9ce1dc8476cb29eaf5ff5d4c719852d9",
+    "source": "src/flask/templating.py",
+    "status": "error",
+    "tests": 0,
+    "passed": 0,
+    "failures": 0,
+    "failed_files": []
+  },
+  {
+    "case": 19,
+    "sha": "c2705ffd9ce1dc8476cb29eaf5ff5d4c719852d9",
+    "source": "src/flask/testing.py",
+    "status": "pass",
+    "tests": 54,
+    "passed": 52,
+    "failures": 0,
+    "failed_files": []
+  },
+  {
+    "case": 21,
+    "sha": "9822a0351574790cb66c652fcc396ad7aa2b09d8",
+    "source": null,
+    "status": "pass",
+    "tests": 35,
+    "passed": 35,
+    "failures": 0,
+    "failed_files": []
+  },
+  {
+    "case": 21,
+    "sha": "9822a0351574790cb66c652fcc396ad7aa2b09d8",
+    "source": "src/flask/helpers.py",
+    "status": "error",
+    "tests": 36,
+    "passed": 34,
+    "failures": 1,
+    "failed_files": [
+      "tests/test_helpers.py"
+    ]
+  },
+  {
+    "case": 22,
+    "sha": "53b8f08218796d95764c5252bccd8a50a173a6fb",
+    "source": null,
+    "status": "pass",
+    "tests": 25,
+    "passed": 25,
+    "failures": 0,
+    "failed_files": []
+  },
+  {
+    "case": 22,
+    "sha": "53b8f08218796d95764c5252bccd8a50a173a6fb",
+    "source": "src/flask/testing.py",
+    "status": "fail",
+    "tests": 25,
+    "passed": 24,
+    "failures": 1,
+    "failed_files": [
+      "tests/test_testing.py"
+    ]
+  },
+  {
+    "case": 24,
+    "sha": "daf1510a4bda652ac2cfca03ec5567b03ddf8bf1",
+    "source": null,
+    "status": "pass",
+    "tests": 92,
+    "passed": 92,
+    "failures": 0,
+    "failed_files": []
+  },
+  {
+    "case": 24,
+    "sha": "daf1510a4bda652ac2cfca03ec5567b03ddf8bf1",
+    "source": "src/flask/sansio/app.py",
+    "status": "fail",
+    "tests": 92,
+    "passed": 89,
+    "failures": 3,
+    "failed_files": [
+      "tests/test_templating.py"
+    ]
+  },
+  {
+    "case": 24,
+    "sha": "daf1510a4bda652ac2cfca03ec5567b03ddf8bf1",
+    "source": "src/flask/sansio/blueprints.py",
+    "status": "fail",
+    "tests": 92,
+    "passed": 89,
+    "failures": 3,
+    "failed_files": [
+      "tests/test_blueprints.py"
+    ]
+  },
+  {
+    "case": 26,
+    "sha": "52df9eed45d0b19c588662ed8492d8fbaa0e7098",
+    "source": null,
+    "status": "pass",
+    "tests": 58,
+    "passed": 58,
+    "failures": 0,
+    "failed_files": []
+  },
+  {
+    "case": 26,
+    "sha": "52df9eed45d0b19c588662ed8492d8fbaa0e7098",
+    "source": "src/flask/cli.py",
+    "status": "pass",
+    "tests": 58,
+    "passed": 58,
+    "failures": 0,
+    "failed_files": []
+  },
+  {
+    "case": 26,
+    "sha": "52df9eed45d0b19c588662ed8492d8fbaa0e7098",
+    "source": "src/flask/json/provider.py",
+    "status": "pass",
+    "tests": 58,
+    "passed": 58,
+    "failures": 0,
+    "failed_files": []
+  },
+  {
+    "case": 26,
+    "sha": "52df9eed45d0b19c588662ed8492d8fbaa0e7098",
+    "source": "src/flask/sansio/app.py",
+    "status": "pass",
+    "tests": 58,
+    "passed": 58,
+    "failures": 0,
+    "failed_files": []
+  },
+  {
+    "case": 26,
+    "sha": "52df9eed45d0b19c588662ed8492d8fbaa0e7098",
+    "source": "src/flask/typing.py",
+    "status": "pass",
+    "tests": 58,
+    "passed": 58,
+    "failures": 0,
+    "failed_files": []
+  },
+  {
+    "case": 27,
+    "sha": "fb54159861708558b5f5658ebdc14709d984361c",
+    "source": null,
+    "status": "pass",
+    "tests": 130,
+    "passed": 130,
+    "failures": 0,
+    "failed_files": []
+  },
+  {
+    "case": 27,
+    "sha": "fb54159861708558b5f5658ebdc14709d984361c",
+    "source": "src/flask/sessions.py",
+    "status": "fail",
+    "tests": 130,
+    "passed": 129,
+    "failures": 1,
+    "failed_files": [
+      "tests/test_basic.py"
+    ]
+  }
+]

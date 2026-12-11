@@ -1,16 +1,14 @@
 # RepoCortex walkthrough
 
-[Watch the narrated demo](docs/RepoCortex-demo.mp4) or run `cd web && npm ci && npm run dev`. The 116.7-second video uses actual browser captures with edited camera movement, cursor, captions and locally generated [stock narration](docs/SUBMISSION.md). Query and verification waits have been shortened. [Download the narration captions](docs/RepoCortex-demo.vtt).
+[Watch the narrated demo](docs/RepoCortex-demo.mp4) or run `cd web && npm ci && npm run dev` and choose **Run a failing test**. The 116.3-second walkthrough uses actual browser captures with edited camera movement, cursor, captions and locally generated [stock narration](docs/SUBMISSION.md). Query and verification waits have been shortened. [Narration captions](docs/RepoCortex-demo.vtt).
 
 | Time | Action | What to look for |
 |---|---|---|
-| 0–9 s | Choose Code only | An agent edits the query-plan producer. There are 47 direct importers. |
-| 9–18 s | Restore Git and trace the pair | Five hidden partners appear. Scrub through 13 commits and watch which files light up. |
-| 18–32 s | Open Evidence and inspect Cypher | Relate joins the producer and decoder through commits in the browser. |
-| 32–43 s | Rewind 27 hours and reveal the follow-up | The original model ranked a file 58th. A separate graph rule flagged it among six paths. |
-| 43–49 s | Inspect the follow-up | Four files changed. One matches a Git-only alert. We selected this case retrospectively. |
-| 49–64 s | Verify 477 held-out predictions | Five guesses per hidden path. Local fit finds 247 paths, Git finds 210 and imports find 119. |
-| 64–83 s | Filter to gains, losses and new files | Inspect 39 gains and 25 losses against the original model. The development set is separate. |
-| 83–93 s | Open Ranked | Compare local and original ranks. The local model learns from earlier commits. |
-| 93–103 s | Record a lesson | Remind future reviewers to check decoder tests. Corrections preserve history. |
-| 103–117 s | Check tests and copy the review | Take evidence back to the agent. The repository menu accepts a local snapshot of your own changes. |
+| 0–13 s | Reproduce the Ky regression | A simulated download rounds to 100% at 12.5% delivered. We deliberately omitted one change from Ky. |
+| 13–25 s | Inspect the first candidate | Imports rank body.ts 19th and local fit ranks it third. The failing test puts it first among those five. Relate finds 11 earlier joint commits. |
+| 25–34 s | Restore body.ts, double the size and inspect the code | Both tests pass. Only the compiled version of body.ts changed. |
+| 34–50 s | Switch between Code only and With Git | Trace the producer and decoder across 13 shared commits. |
+| 50–64 s | Inspect evidence | Relate joins the files through commits in the browser. |
+| 64–81 s | Rewind 27 hours | An independent graph rule flagged a file ranked 58th. A follow-up touched it. We chose this case retrospectively. |
+| 81–101 s | Verify the held-out predictions | The local model found 247 of 477 files. Git found 210 and imports found 119. Inspect regressions. |
+| 101–117 s | Open Tests and copy a review | Import JUnit results, compare reruns and hand the evidence to an agent. |

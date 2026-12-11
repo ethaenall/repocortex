@@ -16,6 +16,36 @@ struct Cli {
     cmd: Cmd,
 }
 
+#[derive(clap::Args)]
+struct TestInput {
+    /// Failing test path. Repeat to combine failures across the change.
+    #[arg(long = "failed-test", conflicts_with = "junit")]
+    failed: Vec<String>,
+    /// Local JUnit XML. File attributes are matched against the index.
+    #[arg(long)]
+    junit: Option<PathBuf>,
+    /// Compare a second run with --junit. Missing tests are unverified.
+    #[arg(long, requires = "junit")]
+    rerun: Option<PathBuf>,
+}
+
+impl TestInput {
+    fn read(&self) -> Result<(Option<String>, Option<String>)> {
+        use std::io::Read;
+        let load = |path: &PathBuf| -> Result<String> {
+            let mut xml = String::new();
+            std::fs::File::open(path)?
+                .take(8 * 1024 * 1024 + 1)
+                .read_to_string(&mut xml)?;
+            Ok(xml)
+        };
+        Ok((
+            self.junit.as_ref().map(load).transpose()?,
+            self.rerun.as_ref().map(load).transpose()?,
+        ))
+    }
+}
+
 #[derive(Subcommand)]
 enum Cmd {
     /// Index a repository (AST + imports + calls + git co-change) into a .rl store
@@ -100,6 +130,8 @@ enum Cmd {
         max_commits: usize,
         #[arg(long)]
         snapshot: Option<PathBuf>,
+        #[command(flatten)]
+        results: TestInput,
         #[arg(long)]
         json: bool,
     },
@@ -223,6 +255,8 @@ enum Query {
     Review {
         /// Changed files (repo-relative). Omit to read them from git
         files: Vec<String>,
+        #[command(flatten)]
+        results: TestInput,
         /// Git revision range to diff (default: staged + unstaged changes vs HEAD)
         #[arg(long)]
         git: Option<String>,
@@ -339,9 +373,10 @@ fn main() -> Result<()> {
                 Query::WhyCoupled { a, b } => queries::why_coupled(&mut c, &a, &b)?,
                 Query::Timeline { file, limit } => queries::timeline(&mut c, &file, limit)?,
                 Query::Symbols { text, kind, limit } => queries::search_symbols(&mut c, &text, kind.as_deref(), limit)?,
-                Query::Review { files, git, repo } => {
+                Query::Review { files, git, repo, results } => {
                     let files = if files.is_empty() { git_changed(&repo, git.as_deref())? } else { files };
-                    review::review(&mut c, &files)?
+                    let (first,second)=results.read()?;
+                    review::review_tests(&mut c,&files,&results.failed,first.as_deref(),second.as_deref(),&mut None)?
                 }
                 Query::Backtest { commits, k, skip, fit, model_out } => if fit { review::fit(&mut c, commits, 1e-2, model_out.as_deref())? } else { review::backtest(&mut c, commits, k, skip)? },
                 Query::Cypher { statement } => {
@@ -372,8 +407,10 @@ fn main() -> Result<()> {
             }
             anyhow::ensure!(report.lost_or_corrupt_writes == 0 && report.failed == 0, "swarm verification failed");
         }
-        Cmd::Pr { repo, base, head, max_commits, snapshot, json } => {
-            let review = repocortex::history::pr(&repo, &base, &head, max_commits, snapshot.as_deref())?;
+        Cmd::Pr { repo, base, head, max_commits, snapshot, json, results } => {
+            let (first,second)=results.read()?;
+            let review = repocortex::history::pr_with_tests(&repo,&base,&head,max_commits,snapshot.as_deref(),
+                repocortex::history::TestInput{failed:&results.failed,junit:first.as_deref(),rerun:second.as_deref()})?;
             if json { print(&review); } else { println!("{}", repocortex::history::markdown(&review)); }
         }
         Cmd::Validate { repo, rev, limit, max_commits, out } => {

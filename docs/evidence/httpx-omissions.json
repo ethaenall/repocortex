@@ -1,0 +1,786 @@
+[
+  {
+    "case": 2,
+    "sha": "364697efcafe39290358745da8be451a40a3eab2",
+    "source": null,
+    "status": "pass",
+    "tests": 43,
+    "passed": 43,
+    "failures": 0,
+    "failed_files": []
+  },
+  {
+    "case": 2,
+    "sha": "364697efcafe39290358745da8be451a40a3eab2",
+    "source": "httpx/_exceptions.py",
+    "status": "pass",
+    "tests": 43,
+    "passed": 43,
+    "failures": 0,
+    "failed_files": []
+  },
+  {
+    "case": 2,
+    "sha": "364697efcafe39290358745da8be451a40a3eab2",
+    "source": "httpx/_urls.py",
+    "status": "pass",
+    "tests": 43,
+    "passed": 43,
+    "failures": 0,
+    "failed_files": []
+  },
+  {
+    "case": 6,
+    "sha": "47f4a96ffaaaa07dca1614409549b5d7a6e7af49",
+    "source": null,
+    "status": "pass",
+    "tests": 40,
+    "passed": 40,
+    "failures": 0,
+    "failed_files": []
+  },
+  {
+    "case": 6,
+    "sha": "47f4a96ffaaaa07dca1614409549b5d7a6e7af49",
+    "source": "httpx/__version__.py",
+    "status": "pass",
+    "tests": 40,
+    "passed": 40,
+    "failures": 0,
+    "failed_files": []
+  },
+  {
+    "case": 6,
+    "sha": "47f4a96ffaaaa07dca1614409549b5d7a6e7af49",
+    "source": "httpx/_decoders.py",
+    "status": "fail",
+    "tests": 40,
+    "passed": 39,
+    "failures": 1,
+    "failed_files": [
+      "tests/test_decoders.py"
+    ]
+  },
+  {
+    "case": 7,
+    "sha": "7b19cd5f4b749064c6452892a5e58a3758da1d1b",
+    "source": null,
+    "status": "pass",
+    "tests": 57,
+    "passed": 57,
+    "failures": 0,
+    "failed_files": []
+  },
+  {
+    "case": 7,
+    "sha": "7b19cd5f4b749064c6452892a5e58a3758da1d1b",
+    "source": "httpx/_client.py",
+    "status": "error",
+    "tests": 0,
+    "passed": 0,
+    "failures": 0,
+    "failed_files": []
+  },
+  {
+    "case": 7,
+    "sha": "7b19cd5f4b749064c6452892a5e58a3758da1d1b",
+    "source": "httpx/_utils.py",
+    "status": "pass",
+    "tests": 57,
+    "passed": 57,
+    "failures": 0,
+    "failed_files": []
+  },
+  {
+    "case": 8,
+    "sha": "1805ee0d22f96e2b29f0500dd3076e10020004bf",
+    "source": null,
+    "status": "pass",
+    "tests": 28,
+    "passed": 28,
+    "failures": 0,
+    "failed_files": []
+  },
+  {
+    "case": 8,
+    "sha": "1805ee0d22f96e2b29f0500dd3076e10020004bf",
+    "source": "httpx/__init__.py",
+    "status": "error",
+    "tests": 0,
+    "passed": 0,
+    "failures": 0,
+    "failed_files": []
+  },
+  {
+    "case": 8,
+    "sha": "1805ee0d22f96e2b29f0500dd3076e10020004bf",
+    "source": "httpx/_api.py",
+    "status": "fail",
+    "tests": 28,
+    "passed": 27,
+    "failures": 1,
+    "failed_files": [
+      "tests/test_config.py"
+    ]
+  },
+  {
+    "case": 8,
+    "sha": "1805ee0d22f96e2b29f0500dd3076e10020004bf",
+    "source": "httpx/_client.py",
+    "status": "fail",
+    "tests": 28,
+    "passed": 27,
+    "failures": 1,
+    "failed_files": [
+      "tests/test_config.py"
+    ]
+  },
+  {
+    "case": 8,
+    "sha": "1805ee0d22f96e2b29f0500dd3076e10020004bf",
+    "source": "httpx/_config.py",
+    "status": "pass",
+    "tests": 28,
+    "passed": 28,
+    "failures": 0,
+    "failed_files": []
+  },
+  {
+    "case": 8,
+    "sha": "1805ee0d22f96e2b29f0500dd3076e10020004bf",
+    "source": "httpx/_main.py",
+    "status": "pass",
+    "tests": 28,
+    "passed": 28,
+    "failures": 0,
+    "failed_files": []
+  },
+  {
+    "case": 8,
+    "sha": "1805ee0d22f96e2b29f0500dd3076e10020004bf",
+    "source": "httpx/_transports/default.py",
+    "status": "error",
+    "tests": 0,
+    "passed": 0,
+    "failures": 0,
+    "failed_files": []
+  },
+  {
+    "case": 8,
+    "sha": "1805ee0d22f96e2b29f0500dd3076e10020004bf",
+    "source": "httpx/_urls.py",
+    "status": "pass",
+    "tests": 28,
+    "passed": 28,
+    "failures": 0,
+    "failed_files": []
+  },
+  {
+    "case": 9,
+    "sha": "41597adffa9d34171a63f7511fc0f702558dd08c",
+    "source": null,
+    "status": "pass",
+    "tests": 72,
+    "passed": 72,
+    "failures": 0,
+    "failed_files": []
+  },
+  {
+    "case": 9,
+    "sha": "41597adffa9d34171a63f7511fc0f702558dd08c",
+    "source": "httpx/_models.py",
+    "status": "error",
+    "tests": 0,
+    "passed": 0,
+    "failures": 0,
+    "failed_files": []
+  },
+  {
+    "case": 9,
+    "sha": "41597adffa9d34171a63f7511fc0f702558dd08c",
+    "source": "httpx/_utils.py",
+    "status": "pass",
+    "tests": 72,
+    "passed": 72,
+    "failures": 0,
+    "failed_files": []
+  },
+  {
+    "case": 12,
+    "sha": "12be5c44caa7a34bfe19f82eace5150ddeba2612",
+    "source": null,
+    "status": "pass",
+    "tests": 69,
+    "passed": 69,
+    "failures": 0,
+    "failed_files": []
+  },
+  {
+    "case": 12,
+    "sha": "12be5c44caa7a34bfe19f82eace5150ddeba2612",
+    "source": "httpx/_config.py",
+    "status": "fail",
+    "tests": 69,
+    "passed": 68,
+    "failures": 1,
+    "failed_files": [
+      "tests/client/test_proxies.py"
+    ]
+  },
+  {
+    "case": 12,
+    "sha": "12be5c44caa7a34bfe19f82eace5150ddeba2612",
+    "source": "httpx/_transports/default.py",
+    "status": "fail",
+    "tests": 69,
+    "passed": 68,
+    "failures": 1,
+    "failed_files": [
+      "tests/client/test_proxies.py"
+    ]
+  },
+  {
+    "case": 13,
+    "sha": "e9cabc8e1deb6548c5c5e2f453e343d39a2a5321",
+    "source": null,
+    "status": "pass",
+    "tests": 42,
+    "passed": 42,
+    "failures": 0,
+    "failed_files": []
+  },
+  {
+    "case": 13,
+    "sha": "e9cabc8e1deb6548c5c5e2f453e343d39a2a5321",
+    "source": "httpx/__version__.py",
+    "status": "pass",
+    "tests": 42,
+    "passed": 42,
+    "failures": 0,
+    "failed_files": []
+  },
+  {
+    "case": 13,
+    "sha": "e9cabc8e1deb6548c5c5e2f453e343d39a2a5321",
+    "source": "httpx/_config.py",
+    "status": "fail",
+    "tests": 42,
+    "passed": 41,
+    "failures": 1,
+    "failed_files": [
+      "tests/test_config.py"
+    ]
+  },
+  {
+    "case": 13,
+    "sha": "e9cabc8e1deb6548c5c5e2f453e343d39a2a5321",
+    "source": "httpx/_main.py",
+    "status": "pass",
+    "tests": 42,
+    "passed": 42,
+    "failures": 0,
+    "failed_files": []
+  },
+  {
+    "case": 13,
+    "sha": "e9cabc8e1deb6548c5c5e2f453e343d39a2a5321",
+    "source": "httpx/_transports/default.py",
+    "status": "fail",
+    "tests": 42,
+    "passed": 41,
+    "failures": 1,
+    "failed_files": [
+      "tests/test_api.py"
+    ]
+  },
+  {
+    "case": 14,
+    "sha": "5dda2aa30692e8529555f57efa7bcd203a7d5ac1",
+    "source": null,
+    "status": "pass",
+    "tests": 90,
+    "passed": 90,
+    "failures": 0,
+    "failed_files": []
+  },
+  {
+    "case": 14,
+    "sha": "5dda2aa30692e8529555f57efa7bcd203a7d5ac1",
+    "source": "httpx/_urls.py",
+    "status": "fail",
+    "tests": 90,
+    "passed": 88,
+    "failures": 2,
+    "failed_files": [
+      "tests/models/test_url.py"
+    ]
+  },
+  {
+    "case": 15,
+    "sha": "ba2e51215e4e619540f2a24282b84ed8a738e6fd",
+    "source": null,
+    "status": "pass",
+    "tests": 90,
+    "passed": 90,
+    "failures": 0,
+    "failed_files": []
+  },
+  {
+    "case": 15,
+    "sha": "ba2e51215e4e619540f2a24282b84ed8a738e6fd",
+    "source": "httpx/_urlparse.py",
+    "status": "pass",
+    "tests": 90,
+    "passed": 90,
+    "failures": 0,
+    "failed_files": []
+  },
+  {
+    "case": 15,
+    "sha": "ba2e51215e4e619540f2a24282b84ed8a738e6fd",
+    "source": "httpx/_urls.py",
+    "status": "error",
+    "tests": 0,
+    "passed": 0,
+    "failures": 0,
+    "failed_files": []
+  },
+  {
+    "case": 16,
+    "sha": "d293374b6603816420a2bb8e7f4fe5a5f09cbfcc",
+    "source": null,
+    "status": "pass",
+    "tests": 90,
+    "passed": 90,
+    "failures": 0,
+    "failed_files": []
+  },
+  {
+    "case": 16,
+    "sha": "d293374b6603816420a2bb8e7f4fe5a5f09cbfcc",
+    "source": "httpx/_urlparse.py",
+    "status": "fail",
+    "tests": 90,
+    "passed": 89,
+    "failures": 1,
+    "failed_files": [
+      "tests/models/test_url.py"
+    ]
+  },
+  {
+    "case": 17,
+    "sha": "9fd6f0ca6616d0310a3ee0b0c6ef509a97995797",
+    "source": null,
+    "status": "pass",
+    "tests": 827,
+    "passed": 826,
+    "failures": 0,
+    "failed_files": []
+  },
+  {
+    "case": 17,
+    "sha": "9fd6f0ca6616d0310a3ee0b0c6ef509a97995797",
+    "source": "httpx/_content.py",
+    "status": "fail",
+    "tests": 827,
+    "passed": 813,
+    "failures": 13,
+    "failed_files": [
+      "tests/client/test_auth.py",
+      "tests/models/test_requests.py",
+      "tests/models/test_responses.py",
+      "tests/test_content.py",
+      "tests/test_main.py"
+    ]
+  },
+  {
+    "case": 18,
+    "sha": "8e36f2bc685dfbe43cd7503bc1c422a6ed6e05a5",
+    "source": null,
+    "status": "pass",
+    "tests": 278,
+    "passed": 278,
+    "failures": 0,
+    "failed_files": []
+  },
+  {
+    "case": 18,
+    "sha": "8e36f2bc685dfbe43cd7503bc1c422a6ed6e05a5",
+    "source": "httpx/__init__.py",
+    "status": "pass",
+    "tests": 278,
+    "passed": 278,
+    "failures": 0,
+    "failed_files": []
+  },
+  {
+    "case": 18,
+    "sha": "8e36f2bc685dfbe43cd7503bc1c422a6ed6e05a5",
+    "source": "httpx/__version__.py",
+    "status": "pass",
+    "tests": 278,
+    "passed": 278,
+    "failures": 0,
+    "failed_files": []
+  },
+  {
+    "case": 18,
+    "sha": "8e36f2bc685dfbe43cd7503bc1c422a6ed6e05a5",
+    "source": "httpx/_api.py",
+    "status": "error",
+    "tests": 0,
+    "passed": 0,
+    "failures": 0,
+    "failed_files": []
+  },
+  {
+    "case": 18,
+    "sha": "8e36f2bc685dfbe43cd7503bc1c422a6ed6e05a5",
+    "source": "httpx/_client.py",
+    "status": "error",
+    "tests": 0,
+    "passed": 0,
+    "failures": 0,
+    "failed_files": []
+  },
+  {
+    "case": 18,
+    "sha": "8e36f2bc685dfbe43cd7503bc1c422a6ed6e05a5",
+    "source": "httpx/_compat.py",
+    "status": "pass",
+    "tests": 278,
+    "passed": 278,
+    "failures": 0,
+    "failed_files": []
+  },
+  {
+    "case": 18,
+    "sha": "8e36f2bc685dfbe43cd7503bc1c422a6ed6e05a5",
+    "source": "httpx/_config.py",
+    "status": "error",
+    "tests": 0,
+    "passed": 0,
+    "failures": 0,
+    "failed_files": []
+  },
+  {
+    "case": 18,
+    "sha": "8e36f2bc685dfbe43cd7503bc1c422a6ed6e05a5",
+    "source": "httpx/_content.py",
+    "status": "pass",
+    "tests": 278,
+    "passed": 278,
+    "failures": 0,
+    "failed_files": []
+  },
+  {
+    "case": 18,
+    "sha": "8e36f2bc685dfbe43cd7503bc1c422a6ed6e05a5",
+    "source": "httpx/_decoders.py",
+    "status": "error",
+    "tests": 0,
+    "passed": 0,
+    "failures": 0,
+    "failed_files": []
+  },
+  {
+    "case": 18,
+    "sha": "8e36f2bc685dfbe43cd7503bc1c422a6ed6e05a5",
+    "source": "httpx/_main.py",
+    "status": "pass",
+    "tests": 278,
+    "passed": 278,
+    "failures": 0,
+    "failed_files": []
+  },
+  {
+    "case": 18,
+    "sha": "8e36f2bc685dfbe43cd7503bc1c422a6ed6e05a5",
+    "source": "httpx/_transports/asgi.py",
+    "status": "pass",
+    "tests": 278,
+    "passed": 278,
+    "failures": 0,
+    "failed_files": []
+  },
+  {
+    "case": 18,
+    "sha": "8e36f2bc685dfbe43cd7503bc1c422a6ed6e05a5",
+    "source": "httpx/_transports/default.py",
+    "status": "error",
+    "tests": 0,
+    "passed": 0,
+    "failures": 0,
+    "failed_files": []
+  },
+  {
+    "case": 18,
+    "sha": "8e36f2bc685dfbe43cd7503bc1c422a6ed6e05a5",
+    "source": "httpx/_types.py",
+    "status": "pass",
+    "tests": 278,
+    "passed": 278,
+    "failures": 0,
+    "failed_files": []
+  },
+  {
+    "case": 18,
+    "sha": "8e36f2bc685dfbe43cd7503bc1c422a6ed6e05a5",
+    "source": "httpx/_urls.py",
+    "status": "error",
+    "tests": 0,
+    "passed": 0,
+    "failures": 0,
+    "failed_files": []
+  },
+  {
+    "case": 18,
+    "sha": "8e36f2bc685dfbe43cd7503bc1c422a6ed6e05a5",
+    "source": "httpx/_utils.py",
+    "status": "pass",
+    "tests": 278,
+    "passed": 278,
+    "failures": 0,
+    "failed_files": []
+  },
+  {
+    "case": 19,
+    "sha": "49d74a2e7f773f88a84dd4af900d7a8543636ae2",
+    "source": null,
+    "status": "pass",
+    "tests": 12,
+    "passed": 12,
+    "failures": 0,
+    "failed_files": []
+  },
+  {
+    "case": 19,
+    "sha": "49d74a2e7f773f88a84dd4af900d7a8543636ae2",
+    "source": "httpx/_utils.py",
+    "status": "fail",
+    "tests": 12,
+    "passed": 11,
+    "failures": 1,
+    "failed_files": [
+      "tests/client/test_headers.py"
+    ]
+  },
+  {
+    "case": 21,
+    "sha": "7c0cda153d301bde9a011e1dd7157d7e2b20889d",
+    "source": null,
+    "status": "pass",
+    "tests": 91,
+    "passed": 91,
+    "failures": 0,
+    "failed_files": []
+  },
+  {
+    "case": 21,
+    "sha": "7c0cda153d301bde9a011e1dd7157d7e2b20889d",
+    "source": "httpx/_urlparse.py",
+    "status": "fail",
+    "tests": 91,
+    "passed": 89,
+    "failures": 2,
+    "failed_files": [
+      "tests/models/test_url.py"
+    ]
+  },
+  {
+    "case": 23,
+    "sha": "db9072f998b53ff66d50778bf5edee8e2cc8ede1",
+    "source": null,
+    "status": "pass",
+    "tests": 91,
+    "passed": 91,
+    "failures": 0,
+    "failed_files": []
+  },
+  {
+    "case": 23,
+    "sha": "db9072f998b53ff66d50778bf5edee8e2cc8ede1",
+    "source": "httpx/_urlparse.py",
+    "status": "fail",
+    "tests": 91,
+    "passed": 90,
+    "failures": 1,
+    "failed_files": [
+      "tests/models/test_url.py"
+    ]
+  },
+  {
+    "case": 24,
+    "sha": "a7092af2fda78d92daaad7627e4cf0cf5e94b019",
+    "source": null,
+    "status": "pass",
+    "tests": 91,
+    "passed": 91,
+    "failures": 0,
+    "failed_files": []
+  },
+  {
+    "case": 24,
+    "sha": "a7092af2fda78d92daaad7627e4cf0cf5e94b019",
+    "source": "httpx/_urlparse.py",
+    "status": "fail",
+    "tests": 91,
+    "passed": 88,
+    "failures": 3,
+    "failed_files": [
+      "tests/models/test_url.py"
+    ]
+  },
+  {
+    "case": 25,
+    "sha": "392dbe45f086d0877bd288c5d68abf860653b680",
+    "source": null,
+    "status": "pass",
+    "tests": 130,
+    "passed": 130,
+    "failures": 0,
+    "failed_files": []
+  },
+  {
+    "case": 25,
+    "sha": "392dbe45f086d0877bd288c5d68abf860653b680",
+    "source": "httpx/_compat.py",
+    "status": "error",
+    "tests": 0,
+    "passed": 0,
+    "failures": 0,
+    "failed_files": []
+  },
+  {
+    "case": 25,
+    "sha": "392dbe45f086d0877bd288c5d68abf860653b680",
+    "source": "httpx/_decoders.py",
+    "status": "fail",
+    "tests": 130,
+    "passed": 109,
+    "failures": 21,
+    "failed_files": [
+      "tests/client/test_client.py",
+      "tests/client/test_event_hooks.py",
+      "tests/client/test_headers.py",
+      "tests/test_asgi.py",
+      "tests/test_decoders.py",
+      "tests/test_main.py"
+    ]
+  },
+  {
+    "case": 25,
+    "sha": "392dbe45f086d0877bd288c5d68abf860653b680",
+    "source": "httpx/_models.py",
+    "status": "pass",
+    "tests": 130,
+    "passed": 130,
+    "failures": 0,
+    "failed_files": []
+  },
+  {
+    "case": 26,
+    "sha": "0006ed0547f8f8a3cbe2edf758e996c3c73b5e7d",
+    "source": null,
+    "status": "pass",
+    "tests": 127,
+    "passed": 126,
+    "failures": 0,
+    "failed_files": []
+  },
+  {
+    "case": 26,
+    "sha": "0006ed0547f8f8a3cbe2edf758e996c3c73b5e7d",
+    "source": "httpx/_compat.py",
+    "status": "pass",
+    "tests": 127,
+    "passed": 126,
+    "failures": 0,
+    "failed_files": []
+  },
+  {
+    "case": 26,
+    "sha": "0006ed0547f8f8a3cbe2edf758e996c3c73b5e7d",
+    "source": "httpx/_decoders.py",
+    "status": "pass",
+    "tests": 127,
+    "passed": 126,
+    "failures": 0,
+    "failed_files": []
+  },
+  {
+    "case": 26,
+    "sha": "0006ed0547f8f8a3cbe2edf758e996c3c73b5e7d",
+    "source": "httpx/_exceptions.py",
+    "status": "pass",
+    "tests": 127,
+    "passed": 126,
+    "failures": 0,
+    "failed_files": []
+  },
+  {
+    "case": 26,
+    "sha": "0006ed0547f8f8a3cbe2edf758e996c3c73b5e7d",
+    "source": "httpx/_transports/default.py",
+    "status": "pass",
+    "tests": 127,
+    "passed": 126,
+    "failures": 0,
+    "failed_files": []
+  },
+  {
+    "case": 26,
+    "sha": "0006ed0547f8f8a3cbe2edf758e996c3c73b5e7d",
+    "source": "httpx/_urlparse.py",
+    "status": "pass",
+    "tests": 127,
+    "passed": 126,
+    "failures": 0,
+    "failed_files": []
+  },
+  {
+    "case": 27,
+    "sha": "6d852d319acd5d97caf14037dff15ede04b37542",
+    "source": null,
+    "status": "pass",
+    "tests": 10,
+    "passed": 10,
+    "failures": 0,
+    "failed_files": []
+  },
+  {
+    "case": 27,
+    "sha": "6d852d319acd5d97caf14037dff15ede04b37542",
+    "source": "httpx/_client.py",
+    "status": "fail",
+    "tests": 10,
+    "passed": 8,
+    "failures": 2,
+    "failed_files": [
+      "tests/test_timeouts.py"
+    ]
+  },
+  {
+    "case": 29,
+    "sha": "cabd1c095e52e2f67ab63ec17941d3a539d7c877",
+    "source": null,
+    "status": "pass",
+    "tests": 39,
+    "passed": 39,
+    "failures": 0,
+    "failed_files": []
+  },
+  {
+    "case": 29,
+    "sha": "cabd1c095e52e2f67ab63ec17941d3a539d7c877",
+    "source": "httpx/_client.py",
+    "status": "fail",
+    "tests": 39,
+    "passed": 36,
+    "failures": 3,
+    "failed_files": [
+      "tests/test_asgi.py",
+      "tests/test_wsgi.py"
+    ]
+  }
+]

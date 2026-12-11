@@ -264,3 +264,67 @@ test("inspect a revision and compare the two ranking methods", async ({
   await page.click("[data-act=localRank]");
   await expect(page.locator("[data-local-rank]")).toHaveCount(5);
 });
+
+for (const width of [320, 1440]) {
+  test(
+    "rerun real Ky with and without body.ts at " + width,
+    async ({ page }) => {
+      await page.setViewportSize({ width, height: 850 });
+      await page.click(".liveProof");
+      await expect(page.locator("#testState")).toContainText("Test failed");
+      await expect(page.locator("#metrics")).toContainText("12.5%");
+      await expect(page.locator(".leaders button").first()).toContainText(
+        "body.ts",
+      );
+      await page.click('[data-history="0"]');
+      await expect(page.locator("dialog .revision")).toHaveCount(11);
+      await page.keyboard.press("Escape");
+      await page.click("#repair");
+      await expect(page.locator("#testState")).toContainText("2 tests passed");
+      await page.click('[data-chunks="16"]');
+      await expect(page.locator("#metrics")).toContainText("1 / 16 KB");
+      await page.press("#streamEvent", "End");
+      await expect(page.locator("#chunk")).toContainText("16,384");
+      await page.click("#repair");
+      await expect(page.locator("#checks")).toContainText("15 wrong events");
+      expect(
+        await page.evaluate(() => document.documentElement.scrollWidth),
+      ).toBeLessThanOrEqual(width);
+      await page.click("#reviewLink");
+      await expect(page.locator("#summary h2")).toHaveText("5 hidden links");
+    },
+  );
+}
+test("combine a JUnit failure with prior commits and compare reruns", async ({
+  page,
+}) => {
+  await page.click("#tabs [data-tab=tests]");
+  const load = async (body: string) =>
+    page.setInputFiles("#testFile", {
+      name: "tests.xml",
+      mimeType: "application/xml",
+      buffer: Buffer.from(body),
+    });
+  const suite = (rows: string) =>
+    '<testsuite name="stream" file="./relate/relate/src/plan_node/subject_test.rs">' +
+    rows +
+    "</testsuite>";
+  await load("<html/>");
+  await expect(page.locator("#reportError")).toContainText("Expected JUnit");
+  await load(
+    suite(
+      '<testcase name="one"><failure>ignored detail</failure></testcase><testcase name="two"><error/></testcase>',
+    ),
+  );
+  await expect(page.locator(".junit strong").first()).toContainText("2 failed");
+  await page.locator("[data-failure]").first().click({ timeout: 4500 });
+  await expect(page.locator("dialog")).toContainText("Failure evidence");
+  await page.keyboard.press("Escape");
+  await load(
+    suite('<testcase name="one"/><testcase name="two"><skipped/></testcase>'),
+  );
+  await expect(page.locator(".junit")).toContainText("1 now passing");
+  await expect(page.locator(".junit")).toContainText("1 skipped or absent");
+  await page.click("#clearJUnit");
+  await expect(page.locator("#loadJUnit")).toContainText("Load JUnit XML");
+});

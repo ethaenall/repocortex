@@ -434,3 +434,41 @@ fn mcp_latency_probe_on_real_store() {
     drop(server);
     eprintln!("final size {} KB", size(&path) / 1024);
 }
+
+#[test]
+fn review_cache_obeys_the_store_lease_and_refreshes_lessons() {
+    let (_repo, _out, path) = indexed();
+    let mut server = mcp::McpServer::new(mcp::Store::Path(path)).with_writer_idle(Duration::from_secs(600));
+    let review = |s: &mut mcp::McpServer| {
+        let r = call(
+            s,
+            "review_changes",
+            json!({"files":["src/wal.rs"],"failed_tests":["src/commit.rs"]}),
+        );
+        assert_eq!(r["isError"], false, "{r}");
+        r["structuredContent"].clone()
+    };
+    let first = review(&mut server);
+    let warm = review(&mut server);
+    assert_eq!(first["reused_index"], false);
+    assert_eq!(warm["reused_index"], true);
+    assert_eq!(first["local"], warm["local"]);
+    assert_eq!(warm["diagnosis"]["matched_files"], 1);
+    assert_eq!(warm["verdict"], "REVIEW");
+    mcp_write(&mut server, 0);
+    let updated = review(&mut server);
+    assert_eq!(updated["reused_index"], false);
+    assert_eq!(updated["warnings"][0]["summary"], "lesson number 0 about fsync");
+    mcp_write(&mut server, 2);
+    server.release_writer();
+    let reopened = review(&mut server);
+    assert_eq!(reopened["reused_index"], false);
+    assert_eq!(reopened["warnings"][0]["summary"], "lesson number 2 about fsync");
+    assert_eq!(review(&mut server)["reused_index"], true);
+    let bad = call(
+        &mut server,
+        "review_changes",
+        json!({"files":["src/wal.rs"],"failed_tests":[1]}),
+    );
+    assert_eq!(bad["isError"], true);
+}

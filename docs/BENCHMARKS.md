@@ -5,6 +5,21 @@ Latency of every RepoCortex surface against the committed store
 embedded Relate 1.6). Harness: [`examples/bench.rs`](../examples/bench.rs),
 no extra dependencies.
 
+## Repeated agent reviews
+
+The [stdio benchmark](../scripts/bench-reviews.py) starts the release binary and submits 13 JSON-RPC reviews, alternating among three files in Relate. The first timing includes startup, opening the store and fitting the model. Each remaining timing includes serialization, the stdio round trip and parsing. We measure each request independently.
+
+| Build, in run order | First request | Median of next 12 | Maximum of next 12 |
+|---|---:|---:|---:|
+| 48b3200 | 580.6 ms | 205.7 ms | 239.5 ms |
+| Cached | 534.4 ms | 4.5 ms | 5.5 ms |
+| Cached | 536.4 ms | 3.4 ms | 4.2 ms |
+| 48b3200 | 465.8 ms | 194.2 ms | 222.8 ms |
+
+Local measurements on one Apple Silicon Mac. Startup remains around half a second. A path-backed MCP server now retains the projection, Git statistics and fitted weights for the lifetime of a read-only database handle. Both rankings share a candidate pass. Every call still computes a new review and reads active lessons. Writer acquisition invalidates the cache. Writer-held reads and shared embedded handles skip reuse. These timings do not apply to a fresh process per request.
+
+Run `cargo build --release --locked` and `python3 scripts/bench-reviews.py`. To compare with an earlier release, provide its executable as the script's first argument. Older benchmark sections below describe their original builds.
+
 ## Reproduce
 
 ```sh

@@ -273,7 +273,6 @@ export class Engine {
   }
   review(files: string[]): Review {
     const result: Review = JSON.parse(this.model.review(JSON.stringify(files)));
-    result.local = JSON.parse(this.model.local(JSON.stringify(files)));
     result.watch = [
       ...new Set([...result.watch, ...result.local.top.map((t) => t.file)]),
     ];

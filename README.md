@@ -2,7 +2,7 @@
 
 **What did your coding agent forget to change?** RepoCortex finds missing files in a diff, shows the commits behind each warning and suggests tests. A single embedded [Relate](https://github.com/relatedb/relate) database connects source code, Git history and lessons from previous changes.
 
-[Watch the narrated demo](docs/RepoCortex-demo.mp4) · [Check 982 cross-project trials](docs/VALIDATION.md) · [Inspect the actual store](data/relate-repo.rl) · [Connect an agent](#mcp-plug-it-into-claude-code-or-any-mcp-host)
+[Watch the narrated demo](docs/RepoCortex-demo.mp4) · [Inspect 95 test runs with missing files](docs/FAILURES.md) · [Check 982 cross-project trials](docs/VALIDATION.md) · [Inspect the actual store](data/relate-repo.rl) · [Connect an agent](#mcp-plug-it-into-claude-code-or-any-mcp-host)
 
 ![The producer of Relate query plans at the center of its code graph. Five orange links point to files missed by imports and calls.](docs/img/impact-map.png)
 
@@ -18,11 +18,25 @@ npm run dev
 
 Open the printed address. No database installation, API key or hosted model is needed. The exported data and Rust WebAssembly module are checked in.
 
+**Start with Run a failing test.** The progress bar reads 100% after just one of eight chunks. We deliberately omitted one file from a real Ky change. The import graph ranks it 19th. The local model puts it third. A failing test and 11 earlier joint commits move it to first. Choose **Restore body.ts & rerun** to execute both checks on the complete version of Ky.
+
+![A live Ky regression with the five candidates ranked by earlier test relationships](docs/img/ky-test.png)
+
+Then return to the impact map.
+
 1. Pick **Code only** and then **With Git**. An agent is changing `plan_node/mod.rs`. The importer list misses a decoder in a different crate.
 2. Click **Trace 13 joint commits on map** and scrub through the changes. Open **Evidence** on `plan_wire.rs`. A live Cypher query finds **13 commits** that touched both. Use **Add to change** to rerank the remaining files, then reset. **Tests** names what to check, and **Copy for agent** includes the supporting commit IDs.
 3. Choose **Rewind 27 hours** on the default map. The graph rolls back to the parent of a real pull request. Pick which of six files changed in the next linked fix, then **Reveal the follow-up**.
 4. **Validation** lets you rerun both rankers. Filter to the 39 paths gained or 25 lost on held-out projects. Open any trial in **Ranked** and switch between **Local fit** and **Original**.
 5. Back in **Change review**, record a lesson in **Memory**. Correct it and check the history. **Graph explorer** lets you run Cypher and search lessons by meaning.
+
+## What happens when leaving a file out actually breaks tests?
+
+We ran the changed tests in 37 complete Flask and HTTPX revisions. All passed. Next we rolled back one source file at a time in 95 isolated copies. **30 omissions produced test failures. RepoCortex ranked the missing file in the top five for 24 of them.** Another 44 still passed and 21 had execution or setup errors. Adding the failing test moved first-place hits from 16 to 17 overall, with a loss on HTTPX.
+
+[Inspect every outcome and rerun the experiment](docs/FAILURES.md). These are controlled omissions, not a production bug detection rate.
+
+For your own project, load JUnit XML in **Tests**, use `repocortex pr . --base origin/main --junit before.xml --rerun after.xml` or pass `failed_tests` to the MCP tool `review_changes`. The same Rust engine traces directed imports and shared revisions, finds a minimum inspection set among the top five and keeps skipped or absent tests unverified. [Review latency measurements](docs/BENCHMARKS.md#repeated-agent-reviews) include cold startup and warm requests.
 
 ## The file the model ranked 58th
 

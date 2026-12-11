@@ -41,6 +41,9 @@ struct PathState {
     ro: Option<Arc<Database>>,
     rw: Option<Arc<Database>>,
     last_write: Instant,
+    // Valid only for the lifetime of this read-only handle. A writer, even
+    // one launched between two reads, must acquire the exclusive store lease.
+    review: Option<crate::review::Session>,
 }
 
 impl PathState {
@@ -161,9 +164,10 @@ pub fn tool_definitions() -> Json {
         {
             "name": "review_changes",
             "title": "What did I forget to change?",
-            "description": "Review a change set before committing: co-change partners of the given files that are NOT in the change (flagging hidden ones with no import or call link), direct dependents, and every active agent warning on the change or its partners. Includes local.top (five picks adapted to this repository, with original ranks and drivers), commit evidence, ranks without history, and a suggested test plan. Verdict OK / CHECK / REVIEW / UNASSESSED.",
+            "description": "Review a change set before committing: co-change partners of the given files that are NOT in the change (flagging hidden ones with no import or call link), direct dependents, and every active agent warning on the change or its partners. Pass failed_tests to trace failing test files to the local top five, with joint revisions, import paths and a minimum inspection set. Includes local.top (five picks adapted to this repository, with original ranks and drivers), commit evidence, ranks without history, and a suggested test plan. Verdict OK / CHECK / REVIEW / UNASSESSED.",
             "inputSchema": {"type": "object", "properties": {
-                "files": {"type": "array", "items": {"type": "string"}, "minItems": 1, "description": "Repo-relative paths of the files you changed"}
+                "files": {"type": "array", "items": {"type": "string"}, "minItems": 1, "description": "Repo-relative paths of the files you changed"},
+                "failed_tests": {"type":"array","items":{"type":"string","minLength":1},"description":"Indexed paths of failing tests, not raw logs"}
             }, "required": ["files"], "additionalProperties": false}
         },
         {
@@ -210,6 +214,10 @@ fn arg_usize(a: &Json, k: &str, default: usize) -> usize {
 
 /// Dispatch one tool call on a connection (pure: no transport concerns).
 pub fn call_tool(conn: &mut Connection, name: &str, args: &Json) -> Result<Json> {
+    dispatch(conn, name, args, &mut None)
+}
+
+fn dispatch(conn:&mut Connection, name:&str, args:&Json, cache:&mut Option<crate::review::Session>)->Result<Json>{
     match name {
         "blast_radius" => queries::blast_radius(conn, arg_str(args, "target_file")?, arg_usize(args, "depth", 2) as u32),
         "recall_lessons" => queries::recall_lessons_as_of(
@@ -241,15 +249,24 @@ pub fn call_tool(conn: &mut Connection, name: &str, args: &Json) -> Result<Json>
         "lesson_history" => queries::lesson_history_as_of(conn, arg_str(args, "file_path")?, arg_opt_str(args, "as_of")?),
         "why_coupled" => queries::why_coupled(conn, arg_str(args, "a")?, arg_str(args, "b")?),
         "review_changes" => {
-            let files: Vec<String> = args
-                .get("files")
-                .and_then(Json::as_array)
-                .map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect())
-                .unwrap_or_default();
+            let paths = |key: &str| -> Result<Vec<String>> {
+                let list: Vec<String> = serde_json::from_value(args[key].clone())
+                    .map_err(|_| anyhow!("expected an array of file paths for '{key}'"))?;
+                if list.iter().any(|p| p.trim().is_empty()) {
+                    return Err(anyhow!("empty path in '{key}'"));
+                }
+                Ok(list.iter().map(|p| queries::normalize_path(p)).collect())
+            };
+            let files = paths("files")?;
             if files.is_empty() {
                 return Err(anyhow!("missing required argument 'files'"));
             }
-            crate::review::review(conn, &files)
+            let tests = if args.get("failed_tests").is_some() {
+                paths("failed_tests")?
+            } else {
+                vec![]
+            };
+            crate::review::review_tests(conn, &files, &tests, None, None, cache)
         }
         "search_symbols" => queries::search_symbols(
             conn,
@@ -273,6 +290,7 @@ impl McpServer {
                 ro: None,
                 rw: None,
                 last_write: Instant::now(),
+                review: None,
             }))),
             Store::Shared(_) => None,
         };
@@ -338,6 +356,7 @@ impl McpServer {
         let mut st = state.lock().unwrap_or_else(|p| p.into_inner());
         let handle = if write {
             if st.rw.is_none() {
+                st.review = None;
                 st.ro = None; // release our own read lease first
                 let path = st.path.clone();
                 st.rw = Some(db::open(&path).map_err(|e| {
@@ -356,7 +375,11 @@ impl McpServer {
             Arc::clone(st.ro.as_ref().unwrap())
         };
         let mut c = handle.connect()?;
-        let out = call_tool(&mut c, name, args);
+        let out = if st.ro.is_some() {
+            dispatch(&mut c, name, args, &mut st.review)
+        } else {
+            call_tool(&mut c, name, args)
+        };
         if write {
             st.last_write = Instant::now();
         }

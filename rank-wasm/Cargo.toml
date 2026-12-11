@@ -9,6 +9,7 @@ crate-type = ["cdylib"]
 
 [dependencies]
 libm = "=0.2.16"
+roxmltree = "0.21.1"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["float_roundtrip"] }
 wasm-bindgen = "=0.2.108"

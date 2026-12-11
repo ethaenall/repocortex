@@ -36,6 +36,8 @@ use crate::coupling::{MAX_FILES_PER_COMMIT, MIN_CONFIDENCE, MIN_COUNT};
 pub mod boost;
 #[path = "review/adapt.rs"]
 pub mod adapt;
+#[path = "review/failure.rs"]
+pub mod failure;
 #[path = "review/plan.rs"]
 mod planning;
 pub use planning::{Snapshot, replay_trial};
@@ -623,13 +625,18 @@ fn paths(v: &[String]) -> relate::Value {
 
 /// Review a change set (repo-relative paths, as stored on `File.path`).
 pub fn plan(corpus: &Corpus, files: &[String]) -> Json {
-    let hist = History::full(&corpus);
+    plan_with(corpus, &History::full(corpus), files, None)
+}
+
+/// Share one candidate pass between the base model and the local reranker.
+pub fn plan_with(corpus:&Corpus, hist:&History, files:&[String], local:Option<&adapt::Local>) -> Json {
     let mut known: Vec<String> = files.iter().filter(|f| corpus.file(f).is_some()).cloned().collect();
     known.sort();
     known.dedup();
     let unknown: Vec<&String> = files.iter().filter(|f| !known.contains(f)).collect();
     let given: Vec<usize> = known.iter().filter_map(|f| corpus.file(f)).collect();
-    let ranked = if given.is_empty() { Vec::new() } else { rank(&corpus, &hist, &given) };
+    let ranked = if given.is_empty() { Vec::new() } else { rank(corpus, hist, &given) };
+    let adjusted=local.map(|m|m.rerank(corpus,hist,&given,&ranked));
     let scored = ranked.len();
     let prob: HashMap<usize, (usize, f64)> = ranked.iter().zip(probabilities(&ranked)).enumerate().map(|(i, (e, p))| (e.file, (i + 1, p))).collect();
     let baseline = planning::without_history(corpus, &given);
@@ -672,7 +679,7 @@ pub fn plan(corpus: &Corpus, files: &[String]) -> Json {
     }).collect::<HashSet<_>>().len();
     let hidden = hidden_partners.iter().filter(|r| r["cochange"].as_f64().unwrap_or_default() >= 0.4).count();
     let strong = missing.iter().chain(&hidden_partners).any(|r| r["cochange"].as_f64().unwrap_or_default() >= 0.5);
-    json!({
+    let mut out=json!({
         "files": known,
         "unknown_files": unknown,
         "verdict": if given.is_empty() { "UNASSESSED" } else if hidden > 0 { "REVIEW" } else if strong || !unknown.is_empty() { "CHECK" } else { "OK" },
@@ -684,19 +691,85 @@ pub fn plan(corpus: &Corpus, files: &[String]) -> Json {
         "watch": watch,
         "test_plan": test_plan,
         "model": "boosted ranker (LambdaRank trees) over co-change, imports, calls, path names and recency (docs/RANKING.md)",
-    })
+    });
+    if let Some(adjusted)=adjusted{out["local"]=adjusted;}
+    out
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 pub fn review(conn: &mut Connection, files: &[String]) -> Result<Json> {
+    review_tests(conn, files, &[], None, None, &mut None)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub struct Session {
+    corpus: Corpus,
+    local: adapt::Local,
+    history: History,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub fn review_tests(
+    conn: &mut Connection,
+    files: &[String],
+    failed: &[String],
+    xml: Option<&str>,
+    rerun: Option<&str>,
+    cache: &mut Option<Session>,
+) -> Result<Json> {
     let t = Instant::now();
-    let corpus = Corpus::load(conn)?;
-    let mut result = plan(&corpus, files);
+    anyhow::ensure!(rerun.is_none() || xml.is_some(), "A rerun requires a baseline");
+    let reused = cache.is_some();
+    if cache.is_none() {
+        let corpus = Corpus::load(conn)?;
+        let local = adapt::Local::fit(&corpus);
+        let history = History::full(&corpus);
+        *cache = Some(Session {
+            corpus,
+            local,
+            history,
+        });
+    }
+    let Session {
+        corpus,
+        local,
+        history,
+    } = cache.as_ref().unwrap();
+    let mut result = plan_with(corpus, history, files, Some(local));
+    result["reused_index"] = json!(reused);
     let mut watch: Vec<String> = serde_json::from_value(result["watch"].take())?;
-    result["local"] = adapt::Local::fit(&corpus).predict(&corpus, files);
+    let mut failures = failed.to_vec();
+    if let Some(xml) = xml {
+        let cases = failure::junit(corpus, xml, rerun).map_err(anyhow::Error::msg)?;
+        failures.extend(serde_json::from_value::<Vec<String>>(
+            cases["failed_tests"].clone(),
+        )?);
+        result["junit"] = cases;
+    }
+    if !failures.is_empty() || xml.is_some() {
+        let picks: Vec<_> = result["local"]["top"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|v| v["file"].as_str().map(String::from))
+            .collect();
+        result["diagnosis"] = failure::diagnose(corpus, &picks, &failures);
+        if (!failures.is_empty()
+            || result["junit"]["failed"].as_u64().unwrap_or_default() > 0
+            || result["junit"]["comparison"]["unverified"]
+                .as_u64()
+                .unwrap_or_default()
+                > 0)
+            && result["verdict"] != "UNASSESSED"
+        {
+            result["verdict"] = json!("REVIEW");
+        }
+    }
     for row in result["local"]["top"].as_array().into_iter().flatten() {
         if let Some(path) = row["file"].as_str() {
-            if !watch.iter().any(|p|p==path) {watch.push(path.to_owned());}
+            if !watch.iter().any(|p| p == path) {
+                watch.push(path.to_owned());
+            }
         }
     }
     result.as_object_mut().unwrap().remove("watch");
@@ -709,7 +782,10 @@ pub fn review(conn: &mut Connection, files: &[String]) -> Result<Json> {
          ORDER BY CASE l.severity WHEN 'critical' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2 ELSE 3 END, file",
         params(vec![("w", paths(&watch)), ("s", paths(&known))]),
     )?;
-    if warnings.iter().any(|w| matches!(w["severity"].as_str(), Some("critical" | "high"))) {
+    if warnings
+        .iter()
+        .any(|w| matches!(w["severity"].as_str(), Some("critical" | "high")))
+    {
         result["verdict"] = json!("REVIEW");
     }
     result["warnings"] = json!(warnings);

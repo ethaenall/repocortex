@@ -14,6 +14,7 @@ import {
 } from "./engine";
 import { incident, samplePR } from "./incident";
 import { validate, openCase } from "./validation";
+import { TestReports } from "./failures";
 import { trace } from "./trace";
 import { ImpactMap } from "./map";
 import {
@@ -47,6 +48,7 @@ let entryIndex = 0,
   guess = -1;
 let caseController: AbortController | undefined;
 let fieldRepo = "";
+let results = new TestReports();
 let fitMode = true;
 let closeTrace: (() => void) | undefined;
 function stopTrace() {
@@ -118,6 +120,34 @@ function route() {
   guide = -1;
   const q = hash();
   caseController?.abort();
+  if (q.has("proof")) {
+    stopTrace();
+    map?.destroy();
+    map = undefined;
+    caseController = new AbortController();
+    const { signal } = caseController;
+    main.className = "proof";
+    main.innerHTML =
+      '<div class="load" role="status">Running the Ky test…</div>';
+    document.title = "RepoCortex · Run a failing test";
+    for (const link of document.querySelectorAll("nav a"))
+      link.classList.remove("current");
+    $("repo").innerHTML =
+      icon("GitBranch") + "sindresorhus / ky" + icon("ChevronDown", 14);
+    void import("./proof")
+      .then((mod) => {
+        if (!signal.aborted) return mod.proof(main, open, signal);
+      })
+      .catch((e) => {
+        if (!signal.aborted)
+          main.innerHTML =
+            '<div class="load" role="alert">' +
+            esc(String(e)) +
+            '<a href="#review">Return to review</a></div>';
+      });
+    return;
+  }
+  bindHeader();
   if (q.has("incident")) {
     stopTrace();
     map?.destroy();
@@ -149,7 +179,6 @@ function route() {
     void validate(main);
     return;
   }
-  bindHeader();
   if (q.has("replay")) {
     const i = Number(q.get("trial")) - 1;
     if (i >= 0 && engine.seed.trials[i]) entryIndex = i;
@@ -198,7 +227,7 @@ function review() {
     </div>
     <div class="changes">${engine.seed.meta.range ? `<button class="branch" data-act="range">${icon("GitPullRequest")}PR · ${plural(engine.seed.meta.range.impacts.length, "declaration")}</button>` : ""}${files.map((f, i) => `<span class="chip"><button data-act="replace" data-i="${i}">${icon("FileCode2", 15)}${fileName(f)}</button>${files.length > 1 ? `<button data-remove="${i}" aria-label="Remove ${esc(f)}">${icon("X", 14)}</button>` : ""}</span>`).join("")}
     <button class="add" data-act="search">${icon("Plus", 15)}Add file</button>
-    ${!local && files.length === 1 && files[0] === demo ? `<a class="rewind" href="#incident">${icon("History", 14)}Rewind 27 hours ${icon("ArrowRight", 14)}</a>` : ""}
+    ${!local && files.length === 1 && files[0] === demo ? `<a class="rewind" href="#incident">${icon("History", 14)}Rewind 27 hours</a><a class="liveProof" href="#proof">${icon("Play", 14)} Run a failing test</a>` : ""}
     ${!local && (files.length > 1 || files[0] !== demo) ? `<button data-act="reset" class="reset">${icon("RotateCcw", 14)}Reset</button>` : ""}</div>
     <div id="map">
       <svg role="img" aria-label="Impact graph. Blue files are linked by imports or calls. Orange files changed together without a code link. Select a file in the review list for details."></svg>
@@ -225,15 +254,17 @@ function links() {
 function inspector() {
   stopTrace();
   const n = links().length;
-  const verdict = codeOnly
-    ? "Viewing code only"
-    : report.verdict === "REVIEW"
-      ? "Review suggested"
-      : report.verdict === "CHECK"
-        ? "Check partners"
-        : "No strong alerts";
+  const verdict = results.needsReview
+    ? "Test results need review"
+    : codeOnly
+      ? "Viewing code only"
+      : report.verdict === "REVIEW"
+        ? "Review suggested"
+        : report.verdict === "CHECK"
+          ? "Check partners"
+          : "No strong alerts";
   $("summary").innerHTML =
-    `<div class="eyebrow ${report.verdict === "OK" ? "ok" : ""}">${icon("CircleDot", 14)}${verdict}</div>
+    `<div class="eyebrow ${report.verdict === "OK" && !results.needsReview ? "ok" : ""}">${icon("CircleDot", 14)}${verdict}</div>
     <h2>${codeOnly ? "Code links" : plural(n, "hidden link")}</h2>
     <p>${codeOnly ? `${plural(report.direct_dependents, "file")} directly import your change. Switch on Git to check for missing partners.` : n ? "These files changed together in Git, yet no import or call connects them to your edit." : "No strong Git-only pairs found. Check the ranking and suggested tests before committing."}</p>`;
   $("tabs").innerHTML = [
@@ -295,6 +326,7 @@ function inspector() {
   } else if (panel === "tests") {
     const plan = report.test_plan;
     content =
+      results.panel(engine, report) +
       `<p class="quiet">Tests selected to reach the most changed files in five picks or fewer. Graph links suggest what to run. They don’t measure test coverage.</p>` +
       plan.tests
         .map(
@@ -329,6 +361,17 @@ function inspector() {
       "</button>";
   }
   $("list").innerHTML = content;
+  if (panel === "tests")
+    results.bind(
+      engine,
+      report,
+      () => {
+        inspector();
+        $("loadJUnit").focus();
+      },
+      commit,
+      open,
+    );
   setRoute("review");
   map?.select(links()[selected]?.file || "", codeOnly);
 }
@@ -469,7 +512,8 @@ function markdown() {
     ...report.likely_missing.filter((c) => !c.hidden).slice(0, 5),
   ];
   return [
-    "# RepoCortex review · " + report.verdict,
+    "# RepoCortex review · " +
+      (results.needsReview ? "REVIEW" : report.verdict),
     "",
     ...(engine.seed.meta.range
       ? [
@@ -544,6 +588,7 @@ function markdown() {
           .join(""),
     ),
     "",
+    ...results.lines(engine, report),
     "Suggested tests (inferred from graph links)",
     ...report.test_plan.tests.map(
       (t) =>
@@ -743,6 +788,8 @@ function coach() {
 }
 function start(seed: Engine, name?: string) {
   engine?.close();
+  caseController?.abort();
+  results = new TestReports();
   engine = seed;
   local = !!name;
   fieldRepo = "";
@@ -880,6 +927,10 @@ function action(a: string, b: HTMLElement) {
       openRepo();
       break;
     case "about":
+      if (main.classList.contains("proof")) {
+        $("explainTest")?.click();
+        break;
+      }
       if (main.classList.contains("validation")) {
         const details = main.querySelector("details");
         if (details) {
@@ -906,7 +957,10 @@ function action(a: string, b: HTMLElement) {
       );
       break;
     case "guide":
-      caseController?.abort();
+      if (!local) {
+        caseController?.abort();
+        bindHeader();
+      }
       if (local) {
         window.open("./?guide=1", "_blank", "noopener");
         return;

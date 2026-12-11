@@ -95,3 +95,32 @@ fn validation_excludes_the_answer_commit_and_counts_new_paths_as_misses() {
     assert_eq!(case["snapshot"]["commits"][0][0], case["parent"]);
     assert_eq!(git(r, &["branch", "--show-current"]), "feature");
 }
+
+#[test]
+fn branch_report_compares_test_cases_without_exporting_messages() {
+    let tmp = fixture();
+    let path = tmp.path().join("report.json");
+    let xml="<testsuite><testcase file='src/lib.rs' name='check'><failure>private assertion text</failure></testcase></testsuite>";
+    let second =
+        "<testsuite><testcase file='src/lib.rs' name='check'><skipped/></testcase></testsuite>";
+    let report = history::pr_with_tests(
+        tmp.path(),
+        "target",
+        "HEAD",
+        250,
+        Some(&path),
+        history::TestInput {
+            failed: &[],
+            junit: Some(xml),
+            rerun: Some(second),
+        },
+    )
+    .unwrap();
+    assert_eq!(report["junit"]["comparison"]["unverified"], 1);
+    assert_eq!(report["verdict"], "REVIEW");
+    assert!(history::markdown(&report).contains("1 unverified"));
+    assert!(!report.to_string().contains("private assertion"));
+    assert!(!fs::read_to_string(&path)
+        .unwrap()
+        .contains("private assertion"));
+}

@@ -163,11 +163,21 @@ impl Local {
         } else {
             rank(c, &h, &given)
         };
+        self.rerank(c, &h, &given, &ranked)
+    }
+
+    pub(super) fn rerank(
+        &self,
+        c: &Corpus,
+        h: &History,
+        given: &[usize],
+        ranked: &[Candidate],
+    ) -> Json {
         let mut scored: Vec<_> = ranked
             .iter()
             .enumerate()
             .map(|(index, e)| {
-                let x = features(c, &h, &given, e);
+                let x = features(c, h, given, e);
                 let score = if self.samples < 12 {
                     e.score
                 } else {
@@ -183,7 +193,7 @@ impl Local {
         let drivers:Vec<_>=terms.iter().take(3).map(|(k,_)|NAMES[*k]).collect();
         json!({"file":c.paths[e.file],"rank":index+1,"drivers":drivers,"why":reasons(e),
             "without_history_rank":null,"import_links":e.import_links,"call_links":e.call_links,
-            "hidden":is_hidden(e),"commits":e.commits,"evidence":planning::evidence(c,&h,&given,e.file)})
+            "hidden":is_hidden(e),"commits":e.commits,"evidence":planning::evidence(c,h,given,e.file)})
     }).collect();
         json!({"samples":self.samples,"commits":self.commits,"fitted":self.samples>=12,"top":rows})
     }

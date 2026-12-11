@@ -245,7 +245,7 @@ export async function validate(main: HTMLElement) {
           try {
             for (const r of group.filter((t) => t.parent === p)) {
               const result = JSON.parse(m.review(JSON.stringify(r.given)));
-              const local = JSON.parse(m.local(JSON.stringify(r.given)));
+              const local = result.local;
               const adjusted =
                 local.top.findIndex((s: Result) => s.file === r.target.file) +
                 1;
