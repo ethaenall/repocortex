@@ -1,0 +1,19 @@
+[package]
+name = "repocortex-ranker"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+libm = "=0.2.16"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["float_roundtrip"] }
+wasm-bindgen = "=0.2.108"
+
+[profile.release]
+lto = true
+opt-level = 3
+strip = true

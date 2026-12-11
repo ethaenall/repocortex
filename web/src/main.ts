@@ -1,3 +1,6 @@
+import "@fontsource-variable/geist";
+import "@fontsource-variable/geist-mono";
+import {createElement,Orbit,Link2Off,Flame,History} from "lucide";
 import init, { RelateDb } from "@relate/relate-wasm";
 import wasmUrl from "@relate/relate-wasm/relate_bg.wasm?url";
 import { parseEnvelope, type SuccessEnvelope } from "@relate/relate-wasm/envelope.js";
@@ -148,7 +151,7 @@ const BLAST_TARGET = "relate/relate/src/plan_node/mod.rs";
 
 const PRESETS: Record<string, { title: string; explain: string; query: string; edges?: GEdge["kind"][] }> = {
   blast: {
-    title: "💥 Blast Radius (query-plan producer)",
+    title: "Blast Radius (query-plan producer)",
     explain: `Who breaks if <b>${BLAST_TARGET}</b> changes? Structural (IMPORTS up to 2 hops) ∪ behavioural (CALLS into its symbols) ∪ historical (git CO_CHANGED_WITH) — plus any active agent warnings.`,
     query: `MATCH (t:File {path: '${BLAST_TARGET}'})
 MATCH (d:File)-[:IMPORTS*1..2]->(t) WHERE d <> t
@@ -162,7 +165,7 @@ MATCH (t:File {path: '${BLAST_TARGET}'})-[r:CO_CHANGED_WITH]-(o:File)
 RETURN o.path AS file, 'co-change' AS via, toString(r.count) + 'x @ ' + toString(r.confidence) AS detail`,
   },
   traps: {
-    title: "🪤 Hidden Co-Change Traps",
+    title: "Hidden Co-Change Traps",
     explain: "Files that git says change <b>together</b> but that have <b>no IMPORTS and no CALLS</b> between them. Static analysis can't see these; agents get burned by them.",
     query: `MATCH (a:File)-[r:CO_CHANGED_WITH]->(b:File)
 WHERE r.hidden
@@ -171,7 +174,7 @@ ORDER BY commits DESC, confidence DESC
 LIMIT 15`,
   },
   hotspots: {
-    title: "🔥 Risk Hotspots",
+    title: "Risk Hotspots",
     explain: "Composite risk = git churn + IMPORTS fan-in + cross-file CALLS fan-in + CO_CHANGED_WITH degree + active agent lessons (log-scaled, computed live in WASM).",
     query: `MATCH (f:File)
 WITH f, COUNT { (f)-[:CO_CHANGED_WITH]-(:File) } AS cochange,
@@ -184,7 +187,7 @@ RETURN f.path AS file, f.churn_count AS churn, f.fan_in AS fan_in,
 ORDER BY risk DESC LIMIT 12`,
   },
   lessons: {
-    title: "🧠 Bi-Temporal Agent Lessons",
+    title: "Bi-Temporal Agent Lessons",
     explain: "Every lesson in memory, <b>active</b> vs <b>superseded</b>: agent corrections and <span class=\"badge MINED\">⛏ mined from git</span> lessons from Relate's real reverts and fix-ups, each linked to its commits. A correction closes the old belief (<code>closedAt</code>, <code>validTo</code>) and links <code>(new)-[:SUPERSEDES]->(old)</code> in one transaction. Correction chains first, agent and git-mined in turn.",
     query: `MATCH (l:Lesson)-[:APPLIES_TO]->(f:File)
 OPTIONAL MATCH (newer:Lesson)-[:SUPERSEDES]->(l)
@@ -1590,8 +1593,8 @@ function reviewChange() {
   if (!changeSet.length) return;
   stopScrub();
   setPreset(null);
-  const r = runInEditor(REVIEW_QUERY, "🧾 What did this change forget?",
-    `Co-change partners of your <b>${changeSet.length}</b> changed file(s) that are <b>not</b> in the change. <b>HIDDEN</b> ones have no IMPORTS or CALLS to any changed file: no compiler or static analysis will point you to them. Same check as <code>repocortex query review</code> and the MCP tool <code>review_changes</code>.`,
+  const r = runInEditor(REVIEW_QUERY, "What did this change forget?",
+    `Co-change partners of your <b>${changeSet.length}</b> changed file(s) that are <b>not</b> in the change. <b>HIDDEN</b> ones have no IMPORTS or CALLS to any changed file: no compiler or static analysis will point you to them. This Cypher preset uses the core subgraph. <a href="./">Run the full Rust review</a> for ranked suggestions and tests.`,
     ["cochange", "applies"], { changed: changeSet });
   if (!r.error) {
     changeSet.forEach((p) => highlight?.add(p));
@@ -1620,7 +1623,7 @@ ORDER BY r.confidence DESC, r.count DESC`;
  */
 function revealTraps(tok: number) {
   setPreset(null);
-  const r = runInEditor(TRAP_QUERY, "🪤 Hidden traps around plan_node/mod.rs", "Co-change edges with <b>no IMPORTS and no CALLS</b> behind them (checked on the full 159k-edge graph and stored on the edge as <code>r.hidden</code>), joined to active agent lessons on the far side.", ["cochange", "applies"], { target: BLAST_TARGET });
+  const r = runInEditor(TRAP_QUERY, "Hidden traps around plan_node/mod.rs", "Co-change edges with <b>no IMPORTS and no CALLS</b> behind them (checked on the full 159k-edge graph and stored on the edge as <code>r.hidden</code>), joined to active agent lessons on the far side.", ["cochange", "applies"], { target: BLAST_TARGET });
   if (r.error || !highlight) return;
   const t = byId.get(BLAST_TARGET)!;
   const traps = new Set(r.rows.map((x) => String(x.hidden_trap)));
@@ -1686,7 +1689,7 @@ function recall(text: string) {
   callout = null; gapHint = null; soft = null; quietLabels = false;
   editor.value = RECALL_QUERY;
   params = { q, min: RECALL_MIN };
-  titleEl.textContent = "🔎 Semantic recall (active lessons only)";
+  titleEl.textContent = "Semantic recall (active lessons only)";
   const r = run(RECALL_QUERY, params);
   let gated = 0;
   if (!r.error) {
@@ -1971,6 +1974,7 @@ function countUp(root: HTMLElement, ms = 1400, delay = 0) {
 
 async function main() {
   try {
+    document.querySelectorAll(".pi").forEach((el,i)=>el.replaceChildren(createElement([Orbit,Link2Off,Flame,History][i],{width:16,height:16})));
     const t0 = performance.now();
     await init({ module_or_path: wasmUrl });
     db = new RelateDb();
@@ -1990,7 +1994,7 @@ async function main() {
     wireCanvas();
     buildSpark();
     armIntro();
-    showHero(fs);
+    if (new URLSearchParams(location.search).has("story")) showHero(fs);
     countUp(statsEl);
     loop();
     document.querySelectorAll<HTMLButtonElement>("[data-preset]").forEach((b) => b.addEventListener("click", () => runPreset(b.dataset.preset!)));
@@ -2041,7 +2045,14 @@ async function main() {
       e.preventDefault();
       const inp = $<HTMLInputElement>("review-input");
       const v = inp.value.trim();
-      const hit = byId.has(v) ? v : seed.files.map((f) => f.path).find((p) => p.endsWith(v));
+      const matches = seed.files.map((f) => f.path).filter((p) => v && p.endsWith(v));
+      const hit = byId.get(v)?.kind === "file" ? v : matches.length === 1 ? matches[0] : undefined;
+      if (!hit) {
+        inp.setCustomValidity(matches.length > 1 ? "Choose a full path to distinguish these files." : "Choose an indexed file from the list.");
+        inp.reportValidity();
+        inp.oninput = () => inp.setCustomValidity("");
+        return;
+      }
       if (hit) { addToChange(hit); inp.value = ""; }
     });
     $("review-run").addEventListener("click", reviewChange);
@@ -2073,7 +2084,7 @@ async function main() {
         if (lastResult && !lastResult.error && lastResult.rows.length && resultsEl.clientWidth && Math.abs(resultsEl.clientWidth - tableWidth) > 1) layoutTable(lastResult);
       });
     }).observe(resultsEl);
-    runPreset("lessons");
+    runPreset("traps");
     if (new URLSearchParams(location.search).has("story")) window.setTimeout(() => { if (storyIdx < 0) playStory(); }, motion() ? HERO_MS + 200 : 1200);
     else $("play").classList.add("glow");
   } catch (e) {

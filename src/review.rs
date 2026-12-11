@@ -19,17 +19,29 @@
 //! See `docs/RANKING.md`.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
+#[cfg(not(target_arch = "wasm32"))]
 use std::time::Instant;
 
+#[cfg(not(target_arch = "wasm32"))]
 use anyhow::Result;
+#[cfg(not(target_arch = "wasm32"))]
 use relate::Connection;
 use serde_json::{json, Value as Json};
 
+#[cfg(not(target_arch = "wasm32"))]
 use crate::db::{self, list, params, s};
-use crate::indexer::git::{MAX_FILES_PER_COMMIT, MIN_CONFIDENCE, MIN_COUNT};
+use crate::coupling::{MAX_FILES_PER_COMMIT, MIN_CONFIDENCE, MIN_COUNT};
 
+#[path = "review/boost.rs"]
 pub mod boost;
-pub use boost::{Model, Params};
+#[path = "review/plan.rs"]
+mod planning;
+pub use planning::{Snapshot, replay_trial};
+#[cfg(not(target_arch = "wasm32"))]
+pub use planning::ledger;
+pub use boost::Model;
+#[cfg(not(target_arch = "wasm32"))]
+pub use boost::Params;
 
 /// The shipped boosted ranker, written by `backtest --fit --model-out src/review/ranker_model.json`.
 const MODEL_JSON: &str = include_str!("review/ranker_model.json");
@@ -240,7 +252,9 @@ impl Corpus {
             t.sort_unstable();
             toks.push(t);
         }
-        let idf: Vec<f64> = df.iter().map(|&d| if d == 0 { 8.0 } else { (n_indexed as f64 / d as f64).ln() }).collect();
+        // Use identical math across macOS, Linux and WebAssembly. A one-ulp
+        // difference at a tree threshold can send a file down a different branch.
+        let idf: Vec<f64> = df.iter().map(|&d| if d == 0 { 8.0 } else { libm::log(n_indexed as f64 / d as f64) }).collect();
         let mut comp_id: HashMap<&str, u32> = HashMap::new();
         let dir_parts: Vec<Vec<u32>> = paths
             .iter()
@@ -280,6 +294,7 @@ impl Corpus {
     }
 
     /// Load files, commits, IMPORTS and file-level CALLS from the store.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn load(conn: &mut Connection) -> Result<Self> {
         let strs = |r: &Json, k: &str| -> String { r[k].as_str().unwrap_or("").to_string() };
         let files: Vec<String> = db::rows(conn, "MATCH (f:File) RETURN f.path AS p ORDER BY p", Default::default())?.iter().map(|r| strs(r, "p")).collect();
@@ -421,7 +436,7 @@ pub fn candidates(c: &Corpus, h: &History, given: &[usize]) -> Vec<Candidate> {
     hop2.sort_unstable_by_key(|x| x.0);
     for (q, v) in hop2 {
         let k = slot(q, &mut out);
-        out[k].x[1] = v.ln_1p();
+        out[k].x[1] = libm::log1p(v);
     }
     let mut walk: HashMap<usize, f64> = HashMap::new();
     for &g in given {
@@ -488,12 +503,12 @@ pub fn candidates(c: &Corpus, h: &History, given: &[usize]) -> Vec<Candidate> {
         let m = &c.meta[p];
         let x = &mut e.x;
         x[0] = e.cochange;
-        x[2] = h.touched[p].iter().map(|&j| (-lam * (now - j as f64)).exp()).sum::<f64>().ln_1p();
+        x[2] = libm::log1p(h.touched[p].iter().map(|&j| libm::exp(-lam * (now - j as f64))).sum::<f64>());
         x[3] = walk.get(&p).copied().unwrap_or(0.0);
         x[4] = e.import_links as f64 / ng;
         x[5] = given.iter().filter(|&&g| c.imports_out.contains(&(p, g))).count().min(3) as f64;
-        x[6] = (c.imports[p].len() as f64).ln_1p();
-        x[7] = (e.call_links as f64).ln_1p();
+        x[6] = libm::log1p(c.imports[p].len() as f64);
+        x[7] = libm::log1p(e.call_links as f64);
         let mut best = 0.0f64;
         let mut dmin = usize::MAX;
         let (mut stem_hit, mut test_pair, mut comp) = (false, false, 0usize);
@@ -508,10 +523,10 @@ pub fn candidates(c: &Corpus, h: &History, given: &[usize]) -> Vec<Candidate> {
             }
             comp += (m.comp2 == mg.comp2) as usize;
         }
-        x[8] = best.ln_1p();
+        x[8] = libm::log1p(best);
         x[9] = if m.tok_idf > 0.0 { m.toks.iter().map(|t| c.idf[*t as usize] * tf.get(t).copied().unwrap_or(0.0)).sum::<f64>() / ng / m.tok_idf } else { 0.0 };
         x[10] = (stem_hit && test_pair) as u8 as f64;
-        x[11] = if dmin == usize::MAX { 0.0 } else { (-(dmin as f64) / 2.0).exp() };
+        x[11] = if dmin == usize::MAX { 0.0 } else { libm::exp(-(dmin as f64) / 2.0) };
         x[12] = comp as f64 / ng;
         x[13] = jacc.get(&p).copied().unwrap_or(0.0);
         let (mut conf, mut shared, mut same_dir) = (0.0f64, 0usize, 0usize);
@@ -526,7 +541,7 @@ pub fn candidates(c: &Corpus, h: &History, given: &[usize]) -> Vec<Candidate> {
         x[14] = conf;
         x[15] = shared as f64 / ng;
         x[16] = same_dir as f64 / ng;
-        x[17] = h.touched[p].last().map_or(0.0, |&j| (-(now - j as f64) / 10.0).exp());
+        x[17] = h.touched[p].last().map_or(0.0, |&j| libm::exp(-(now - j as f64) / 10.0));
     }
     out
 }
@@ -566,7 +581,7 @@ pub fn rank(c: &Corpus, h: &History, given: &[usize]) -> Vec<Candidate> {
 /// Softmax over the scores: "if exactly one file was forgotten, how likely is it this one".
 pub fn probabilities(ranked: &[Candidate]) -> Vec<f64> {
     let m = ranked.iter().map(|e| e.score).fold(f64::NEG_INFINITY, f64::max);
-    let z: Vec<f64> = ranked.iter().map(|e| (e.score - m).exp()).collect();
+    let z: Vec<f64> = ranked.iter().map(|e| libm::exp(e.score - m)).collect();
     let t: f64 = z.iter().sum();
     z.into_iter().map(|v| v / t).collect()
 }
@@ -597,6 +612,7 @@ pub fn reasons(e: &Candidate) -> Vec<String> {
     r
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn paths(v: &[String]) -> relate::Value {
     list(v.iter().map(|p| s(p.as_str())).collect())
 }
@@ -604,9 +620,7 @@ fn paths(v: &[String]) -> relate::Value {
 // ------------------------------------------------------------------ review
 
 /// Review a change set (repo-relative paths, as stored on `File.path`).
-pub fn review(conn: &mut Connection, files: &[String]) -> Result<Json> {
-    let t = Instant::now();
-    let corpus = Corpus::load(conn)?;
+pub fn plan(corpus: &Corpus, files: &[String]) -> Json {
     let hist = History::full(&corpus);
     let mut known: Vec<String> = files.iter().filter(|f| corpus.file(f).is_some()).cloned().collect();
     known.sort();
@@ -616,12 +630,15 @@ pub fn review(conn: &mut Connection, files: &[String]) -> Result<Json> {
     let ranked = if given.is_empty() { Vec::new() } else { rank(&corpus, &hist, &given) };
     let scored = ranked.len();
     let prob: HashMap<usize, (usize, f64)> = ranked.iter().zip(probabilities(&ranked)).enumerate().map(|(i, (e, p))| (e.file, (i + 1, p))).collect();
+    let baseline = planning::without_history(corpus, &given);
     let row = |e: &Candidate| -> Json {
         let (rank, p) = prob[&e.file];
         let mut with: Vec<&str> = e.with_files.iter().map(|&g| corpus.paths[g].as_str()).collect();
         with.sort_unstable();
         json!({
             "rank": rank,
+            "without_history_rank": baseline.get(&e.file),
+            "evidence": planning::evidence(corpus, &hist, &given, e.file),
             "file": corpus.paths[e.file],
             "score": (p * 1000.0).round() / 1000.0,
             "cochange": (e.cochange_strict * 100.0).round() / 100.0,
@@ -638,6 +655,7 @@ pub fn review(conn: &mut Connection, files: &[String]) -> Result<Json> {
     let mut hidden_partners: Vec<Json> = ranked.iter().filter(|e| is_hidden(e)).map(row).collect();
     hidden_partners.sort_by(|a, b| b["cochange"].as_f64().unwrap_or(0.0).total_cmp(&a["cochange"].as_f64().unwrap_or(0.0)));
     hidden_partners.truncate(REVIEW_LIMIT);
+    let test_plan = planning::tests(corpus, &hist, &given, &ranked);
     let missing: Vec<Json> = review_order(ranked).iter().map(row).collect();
     let mut watch: Vec<String> = known.clone();
     for r in missing.iter().take(10).chain(&hidden_partners) {
@@ -647,48 +665,48 @@ pub fn review(conn: &mut Connection, files: &[String]) -> Result<Json> {
             }
         }
     }
-    let warnings = db::rows(
-        conn,
-        "MATCH (l:Lesson)-[:APPLIES_TO]->(f:File) WHERE f.path IN $w AND l.closedAt IS NULL \
-         RETURN f.path AS file, l.slot AS slot, l.severity AS severity, l.summary AS summary, \
-                f.path IN $s AS in_change \
-         ORDER BY CASE l.severity WHEN 'critical' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2 ELSE 3 END, file",
-        params(vec![("w", paths(&watch)), ("s", paths(&known))]),
-    )?;
-    let dependents = db::rows(
-        conn,
-        "MATCH (d:File)-[:IMPORTS]->(f:File) WHERE f.path IN $s AND NOT d.path IN $s RETURN count(DISTINCT d) AS n",
-        params(vec![("s", paths(&known))]),
-    )?
-    .first()
-    .and_then(|r| r["n"].as_i64())
-    .unwrap_or(0);
-    // alarms stay evidence-based (a ranking score is not a calibrated alarm):
-    // REVIEW = a hidden partner with strong co-change, or a critical/high warning
-    let co = |r: &Json| r["cochange"].as_f64().unwrap_or(0.0);
-    let hidden = hidden_partners.iter().filter(|r| co(r) >= 0.4).count();
-    let strong = missing.iter().chain(&hidden_partners).filter(|r| co(r) >= 0.5).count();
-    let critical = warnings.iter().filter(|w| matches!(w["severity"].as_str(), Some("critical" | "high"))).count();
-    let verdict = if hidden > 0 || critical > 0 {
-        "REVIEW"
-    } else if strong > 0 {
-        "CHECK"
-    } else {
-        "OK"
-    };
-    Ok(json!({
+    let dependents = corpus.imports_out.iter().filter_map(|&(a, b)| {
+        (given.contains(&b) && !given.contains(&a)).then_some(a)
+    }).collect::<HashSet<_>>().len();
+    let hidden = hidden_partners.iter().filter(|r| r["cochange"].as_f64().unwrap_or_default() >= 0.4).count();
+    let strong = missing.iter().chain(&hidden_partners).any(|r| r["cochange"].as_f64().unwrap_or_default() >= 0.5);
+    json!({
         "files": known,
         "unknown_files": unknown,
-        "verdict": verdict,
+        "verdict": if given.is_empty() { "UNASSESSED" } else if hidden > 0 { "REVIEW" } else if strong || !unknown.is_empty() { "CHECK" } else { "OK" },
         "direct_dependents": dependents,
         "likely_missing": missing,
         "hidden_partners": hidden_partners,
         "hidden_missing": hidden,
         "candidates_scored": scored,
-        "warnings": warnings,
+        "watch": watch,
+        "test_plan": test_plan,
         "model": "boosted ranker (LambdaRank trees) over co-change, imports, calls, path names and recency (docs/RANKING.md)",
-        "compute_ms": (t.elapsed().as_secs_f64() * 1e5).round() / 100.0,
-    }))
+    })
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub fn review(conn: &mut Connection, files: &[String]) -> Result<Json> {
+    let t = Instant::now();
+    let corpus = Corpus::load(conn)?;
+    let mut result = plan(&corpus, files);
+    let watch: Vec<String> = serde_json::from_value(result["watch"].take())?;
+    result.as_object_mut().unwrap().remove("watch");
+    let known: Vec<String> = serde_json::from_value(result["files"].clone())?;
+    let warnings = db::rows(
+        conn,
+        "MATCH (l:Lesson)-[:APPLIES_TO]->(f:File) WHERE f.path IN $w AND l.closedAt IS NULL \
+         RETURN f.path AS file, l.slot AS slot, l.severity AS severity, l.summary AS summary, coalesce(l.source, 'agent') AS source, \
+                f.path IN $s AS in_change \
+         ORDER BY CASE l.severity WHEN 'critical' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2 ELSE 3 END, file",
+        params(vec![("w", paths(&watch)), ("s", paths(&known))]),
+    )?;
+    if warnings.iter().any(|w| matches!(w["severity"].as_str(), Some("critical" | "high"))) {
+        result["verdict"] = json!("REVIEW");
+    }
+    result["warnings"] = json!(warnings);
+    result["compute_ms"] = json!((t.elapsed().as_secs_f64() * 1e5).round() / 100.0);
+    Ok(result)
 }
 
 // ------------------------------------------------------------------ backtest
@@ -900,6 +918,7 @@ pub fn ceiling(trials: impl Iterator<Item = (usize, usize, Option<usize>, Option
 /// Leave-one-out backtest of "what did I forget?" over the last `n_test`
 /// eligible commits (after skipping the newest `skip`), plus the four
 /// windows of the same size before it.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn backtest(conn: &mut Connection, n_test: usize, k: usize, skip: usize) -> Result<Json> {
     let t = Instant::now();
     let c = Corpus::load(conn)?;
@@ -1118,6 +1137,7 @@ fn solve(mut a: [[f64; NF]; NF], mut b: [f64; NF]) -> [f64; NF] {
 /// scores so every choice can be judged without the test window. With
 /// `model_out`, the boosted model is written there (the shipped file is
 /// `src/review/ranker_model.json`).
+#[cfg(not(target_arch = "wasm32"))]
 pub fn fit(conn: &mut Connection, n: usize, l2: f64, model_out: Option<&str>) -> Result<Json> {
     let t = Instant::now();
     let c = Corpus::load(conn)?;

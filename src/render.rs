@@ -1066,6 +1066,7 @@ fn pct(v: &Json) -> String {
 fn review_view(s: &Style, v: &Json) -> String {
     let verdict = st(&v["verdict"]);
     let badge = match (verdict.as_str(), s.color()) {
+        ("UNASSESSED", _) => "No indexed changes".into(),
         ("OK", true) => s.paint("1;97;42", " ✔ OK "),
         ("CHECK", true) => s.paint("1;30;43", " ● CHECK "),
         (_, true) => s.paint("1;97;41", " ▲ REVIEW "),
@@ -1125,10 +1126,22 @@ fn review_view(s: &Style, v: &Json) -> String {
             .collect();
         o += &grid(s, &[num("rank"), path("file", 60), num("chance"), txt("").optional(2), text("why", 14, 44).optional(1)], &rows);
     }
-    if hidden.is_empty() && likely.is_empty() {
+    if nfiles > 0 && hidden.is_empty() && likely.is_empty() {
         o += &format!("\n  {}\n", s.green("✔ No likely partner is missing."));
     }
     o += &format!("\n{}", para(s, "chance = the ranker's share if exactly one file were forgotten; bars are relative to the top suggestion", 2, |l| s.dim(l)));
+    if let Some(tests) = v["test_plan"]["tests"].as_array().filter(|t| !t.is_empty()) {
+        o += &rule(s, "Suggested tests", "graph links, not measured coverage");
+        for test in tests {
+            o += &format!("  {}\n", s.accent(&st(&test["file"])));
+            for link in test["links"].as_array().into_iter().flatten() {
+                o += &format!("    {} → {}\n", s.dim(&st(&link["via"])), st(&link["file"]));
+            }
+        }
+    }
+    if let Some(gaps) = v["test_plan"]["unmatched"].as_array().filter(|a| !a.is_empty()) {
+        o += &format!("  {} {}\n", s.dim("No linked test found for"), st(&Json::Array(gaps.clone())));
+    }
     if !warns.is_empty() {
         o += &rule(s, "Agent warnings", "on the change and its partners");
         o += &warnings_list(s, &warns, &hidden_files, true);

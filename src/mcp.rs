@@ -161,7 +161,7 @@ pub fn tool_definitions() -> Json {
         {
             "name": "review_changes",
             "title": "What did I forget to change?",
-            "description": "Review a change set before committing: co-change partners of the given files that are NOT in the change (flagging hidden ones with no import or call link), direct dependents, and every active agent warning on the change or its partners. Verdict OK / CHECK / REVIEW.",
+            "description": "Review a change set before committing: co-change partners of the given files that are NOT in the change (flagging hidden ones with no import or call link), direct dependents, and every active agent warning on the change or its partners. Includes commit evidence, ranks without history, and a suggested test plan. Verdict OK / CHECK / REVIEW / UNASSESSED.",
             "inputSchema": {"type": "object", "properties": {
                 "files": {"type": "array", "items": {"type": "string"}, "minItems": 1, "description": "Repo-relative paths of the files you changed"}
             }, "required": ["files"], "additionalProperties": false}

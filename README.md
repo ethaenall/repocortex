@@ -1,59 +1,72 @@
-<p align="center">
-  <img src="docs/img/logo.svg" width="112" alt="RepoCortex logo">
-</p>
+# RepoCortex
 
-<h1 align="center">RepoCortex</h1>
+**What did your coding agent forget to change?** RepoCortex finds missing files in a diff, shows the commits behind each warning and suggests tests. A single embedded [Relate](https://github.com/relatedb/relate) database connects source code, Git history and lessons from previous changes.
 
-<p align="center">
-  <b>Your coding agent is about to edit a file. RepoCortex tells it what breaks, what silently changes with it, and what other agents already got wrong there, from one 24 MB Relate file with no server.</b>
-</p>
+[Watch the 83-second demo](docs/RepoCortex-demo.mp4) · [Check the benchmark](docs/RANKING.md) · [Inspect the actual store](data/relate-repo.rl) · [Connect an agent](#mcp-plug-it-into-claude-code-or-any-mcp-host)
 
-<p align="center">
-  <a href="#proof-it-works-a-backtest-on-relates-own-history"><img src="docs/img/badge-top5.svg" alt="held-out top-5: 51.9%"></a>
-  <a href="#proof-it-works-a-backtest-on-relates-own-history"><img src="docs/img/badge-lift.svg" alt="2.40x the import graph"></a>
-  <a href="#this-memory-is-real"><img src="docs/img/badge-lessons.svg" alt="106 lessons mined from git"></a>
-  <a href="#at-a-glance"><img src="docs/img/badge-graph.svg" alt="46,589 nodes, 159,477 relationships"></a>
-  <br>
-  <a href="#how-it-uses-relate"><img src="docs/img/badge-store.svg" alt="store: 24.5 MB, no server"></a>
-  <a href="#how-it-uses-relate"><img src="docs/img/badge-relate.svg" alt="built on Relate 1.6 .rl"></a>
-  <a href="#browser-explorer-relaterelate-wasm-zero-server"><img src="docs/img/badge-wasm.svg" alt="browser: Relate WASM"></a>
-  <a href="#mcp-plug-it-into-claude-code-or-any-mcp-host"><img src="docs/img/badge-mcp.svg" alt="MCP: 8 tools over stdio"></a>
-  <a href="LICENSE"><img src="docs/img/badge-license.svg" alt="license: Apache-2.0"></a>
-</p>
+![The producer of Relate query plans at the center of its code graph. Five orange links point to files missed by imports and calls.](docs/img/impact-map.png)
 
-<p align="center">
-  <img src="docs/img/story.gif" width="900" alt="60-second story mode: hotspots, blast radius, a hidden cross-crate trap, bi-temporal time travel and semantic recall, all running in Relate WASM">
-  <br>
-  <sub>The web explorer's built-in <b>▶ Play the guided story</b> (<code>web/</code>, open with <code>?story=1</code>). Every frame is a real Cypher query executed by <code>@relate/relate-wasm</code> in the browser.</sub>
-</p>
+## Try it in a minute
 
-- 💥 **Finds the traps the import graph can't see.** Before an edit it unions `IMPORTS`, `CALLS` and git co-change. On Relate it flags two files in another crate that changed together with `plan_node/mod.rs` **13 and 12 times** with no import or call between them.
-- 🎯 **Proven on held-out history.** On Relate's last 60 real commits it puts the file you forgot in the top 5 **51.9%** of the time: **2.40× the import graph**, with weights frozen on older commits.
-- 🧠 **Memory that is real and knows when it was wrong.** **106 lessons mined from git** (reverts, fix-ups, missed partners), bi-temporal supersession in one transaction, all in **46,589 nodes / 159,477 relationships** of a single **24.5 MB** `.rl` file, also running in the browser on Relate WASM.
+From the repository root with Node 22 and npm, run
 
----
-
-## Try it in 60 seconds
-
-```bash
-cargo build --release && ./target/release/repocortex demo     # narrated tour on the committed store
-cd web && npm install && npm run dev                           # open the URL, press "Play the guided story"
+```sh
+cd web
+npm ci
+npm run dev
 ```
 
-### Use it on your own repo: one command
+Open the printed address. No database installation, API key or hosted model is needed. The exported data and Rust WebAssembly module are checked in.
 
-```bash
-cargo install --path .                 # once, from this repo
-cd ~/code/your-repo && repocortex init
+1. Pick **Code only** and then **With Git**. An agent is changing `plan_node/mod.rs`. The importer list misses a decoder in a different crate.
+2. Open **Evidence** on `plan_wire.rs`. A live Cypher query finds **13 commits** that touched both. Try **Add to change** to rerank the remaining files. **Tests** names what to check, and **Copy for agent** includes the supporting commit IDs.
+3. Open **Memory** to distinguish illustrative notes from lessons mined from Git. One follow-up touched a missing partner 27 hours later.
+4. Open **Commit replay**. Guess the hidden file, reveal the commit, then filter for **Top-five misses**. The same Rust code that powers the CLI recomputes each prediction in your browser.
+5. **Graph explorer** opens the symbol and memory projection. Run Cypher, search active lessons by meaning, or replay corrections with the time slider.
+
+![Blind leave-one-out replay with a prediction and import-only comparison](docs/img/commit-replay.png)
+
+**276 of 532** hidden files appeared in the model’s top five, compared with **115** using imports alone. That’s **51.9% vs 21.6%** on 60 eligible commits from one repository. Fourteen of those hits had no direct import link. Git features use only earlier commits. The code graph and paths come from the current index, so the experiment has partial hindsight. This measures file recovery, not bugs prevented. The hidden-first review ordering scores 50.4%.
+
+## Bring a real diff
+
+With Git and Rust installed, run these commands from the root of this checkout. The pinned toolchain uses Rust 1.99.1.
+
+```sh
+cargo build --release --locked
+./target/release/repocortex snapshot /path/to/a/git/repo --out review.json
 ```
 
-`init` indexes the repository into `.repocortex/cortex.rl` (Rust, Python, TS/JS + git history, usually a few seconds), prints its risk hotspots, and wires it into Claude Code: an `mcpServers.repocortex` entry in `.mcp.json` and a pre-edit hook in `.claude/settings.json`. Existing servers, hooks and settings are merged, never overwritten, and rerunning it is idempotent. `--no-config` only indexes.
+Open the repository menu in the browser and choose **Open review.json**. The snapshot command builds a temporary Relate store, mines Git history and selects tracked changes against HEAD. It reports unindexed paths separately. Untracked files are outside the default diff. For a clean checkout, replace the sample file or paste paths from `git diff --name-only A..B`. The command refuses to overwrite an existing export. Private snapshots can contain paths, signatures, authors, commit subjects and lesson text. Keep them local.
+
+For persistent agent integration, run `cargo install --path . --locked` here and `repocortex init` at a fresh repository root. It creates `.repocortex/cortex.rl` and merges Claude Code hook and MCP settings. `--no-config` skips configuration. **Index and init rebuild the selected store.** Use `snapshot` for a disposable review or `export-web --db PATH --out FILE` to preserve an existing store and its lessons.
+
+## Reproduce the result
+
+```sh
+# Run from this checkout after the release build
+./target/release/repocortex query stats
+./target/release/repocortex query review relate/relate/src/plan_node/mod.rs
+./target/release/repocortex query backtest
+cargo test --release --locked
+
+cd web
+npm ci
+npm run build
+npm run test:embed
+npm run test:ranker
+npx playwright install chromium
+npm run test:browser
+```
+
+The parity test compares native and browser reviews and checks **every trial** against the exported native ranks for the model and import baseline. See [the browser architecture](docs/WORKSPACE.md) for rebuilding WebAssembly, interpreting test suggestions and tracing the evidence. [Submission notes](docs/SUBMISSION.md) cover tools and AI assistance.
+
 
 ---
 
 ## The moment it pays off
 
-An agent is about to change `relate/src/plan_node/mod.rs`, the code that produces Relate's EXPLAIN/PROFILE plans in [relatedb/relate](https://github.com/relatedb/relate). The import graph names its 200+ dependents. It does **not** show that `relate-model/src/plan_wire.rs` and `plan_keys.rs`, in another crate with no import or call between them, had to change in the same commit **13 and 12 times** over the last month: they decode and key the plan wire format that `plan_node` emits. RepoCortex mines that from git, flags both as **hidden traps**, and attaches the warning another agent recorded there:
+An agent is about to change `relate/src/plan_node/mod.rs`, the code that produces Relate's EXPLAIN/PROFILE plans in [relatedb/relate](https://github.com/relatedb/relate). The graph identifies 47 direct importers. It does **not** show that `relate-model/src/plan_wire.rs` and `plan_keys.rs`, in another crate with no import or call between them, had to change in the same commit **13 and 12 times** over the last month: they decode and key the plan wire format that `plan_node` emits. RepoCortex mines that from git, flags both as **hidden traps**, and attaches a hand-written demo lesson:
 
 <p align="center">
   <img src="docs/img/shot-trap.png" width="900" alt="Web explorer, story step 4: the hidden trap plan_wire.rs ⇄ plan_node/mod.rs, 13 commits together, 0 IMPORTS, 0 CALLS, with the agent warning attached">
@@ -77,13 +90,13 @@ $ repocortex query blast-radius relate/relate/src/plan_node/mod.rs
   ⏱  ~100–170 ms on Relate
 ```
 
-That warning is not invented: it is [backed by a real miss in Relate's history](#this-memory-is-real).
+The warning's wording is illustrative. [The separate Git lesson](#this-memory-is-real) is backed by a real follow-up.
 
 ---
 
 ## Proof it works: a backtest on Relate's own history
 
-For each of the last 60 real commits, hide one changed file and ask "what did I forget?" from the rest. Co-change statistics are rebuilt only from commits *before* the one being tested. The ranker is 200 LambdaRank boosted trees over 18 features (import share, degree-normalised import walk, calls, co-change share and Jaccard, path topic and name overlap, directory proximity, recent churn, test pairing, ...), trained by a small dependency-free trainer in [`src/review/boost.rs`](src/review/boost.rs) **only on commits 61–300**, then frozen. The newest 60 commits never touched a feature choice or a parameter (`repocortex query backtest --fit` reproduces the shipped model bit for bit).
+For each of the last 60 real commits, hide one changed file and ask "what did I forget?" from the rest. Co-change statistics are rebuilt only from commits *before* the one being tested. The ranker is 200 LambdaRank boosted trees over 18 features (import share, degree-normalised import walk, calls, co-change share and Jaccard, path topic and name overlap, directory proximity, recent churn, test pairing, ...), trained by a small dependency-free trainer in [`src/review/boost.rs`](src/review/boost.rs) **only on commits 61–300**, then frozen. The newest 60 eligible commits are outside that training window. The measured model is frozen. A fresh fit with the portable math implementation can produce different tree thresholds.
 
 ```text
 $ repocortex query backtest
@@ -95,8 +108,8 @@ $ repocortex query backtest
   git co-change only           11.3%  25.0%  36.7%  0.189   ██████████
   v1: 4·co-change + imports    15.8%  34.0%  47.4%  0.255   ██████████████
   v2: linear, 13 features      22.0%  46.6%  56.8%  0.335   ███████████████████
-  as shipped in review         19.7%  50.6%  66.5%  0.329   ████████████████████
-  RepoCortex boosted ranker    24.1%  51.9%  66.5%  0.369   █████████████████████
+  as shipped in review         19.7%  50.4%  66.5%  0.329   ████████████████████
+  RepoCortex boosted ranker    24.1%  51.9%  66.5%  0.368   █████████████████████
 
   2.40× the import graph alone at top-5, +17.9 pts over the v1 ranker, +5.3 pts over the v2 linear ranker.
 ```
@@ -105,7 +118,7 @@ $ repocortex query backtest
 
 ### Shouldn't it be higher? The ceiling
 
-- **12% of forgotten files are brand-new**, created in that very commit. No history can predict a file that does not exist yet. (Its hits lean on today's import graph, so the honest number for existing files is **51.5% top-5**.)
+- **12% of forgotten files are brand-new**, created in that very commit. No history can predict a file that does not exist yet. (Its hits lean on today's import graph, so the honest number for existing files is **51.3% top-5**.)
 - **The hidden file is in the candidate set 99.2% of the time**, so recall is not capped by search. What remains is ordering among many equally plausible siblings: half the trials come from 11–20-file commits that sweep a whole subsystem, where the clues point at dozens of neighbours.
 - Ideas that would push the number up by peeking (a "no history" flag, future commits, the commit message that may name the file) were measured and rejected. Full write-up: [docs/RANKING.md](docs/RANKING.md). Remaining caveats: the import graph and path vocabulary come from the current index (shared by every baseline), the history covers one month, and the shipped model is Relate's default for other repos (`--fit` retrains it).
 
@@ -118,9 +131,9 @@ $ repocortex query backtest
   brand-new file (first commit it appears in)        62  11.7%   98.4%     29.0%  56.5%  69.4%   0.399
   existed, but no co-change / import / call tie      13  2.4%    76.9%     0.0%   0.0%   0.0%    0.007
   predictable: co-change or import/call tie         457  85.9%   100.0%    24.1%  52.7%  68.1%   0.375
-  all trials                                        532  100.0%  99.2%     24.1%  51.9%  66.5%   0.369
+  all trials                                        532  100.0%  99.2%     24.1%  51.9%  66.5%   0.368
   99.2% of hidden files are in the candidate set at all: the ceiling on recall@any-k. Candidate coverage is not the bottleneck; ordering is.
-  Existing files only (what review can ever suggest): top-5 51.3%, MRR 0.365; with only files that existed before the commit as candidates: top-5 51.5%, MRR 0.368.
+  Existing files only (what review can ever suggest): top-5 51.3%, MRR 0.364; with only files that existed before the commit as candidates: top-5 51.3%, MRR 0.368.
   Hits on brand-new files lean on today's import graph, which already knows the file.
 ```
 
@@ -149,7 +162,7 @@ When that agent later learns something better, it records a correction. Relate c
 
 Coding agents (Claude Code, Cursor, Codex, ...) work on large repositories with almost no memory and very little sense of structure. They edit a file without knowing which files depend on it, or that a file in another crate has changed together with it every time even though neither imports the other. They also repeat mistakes another agent already found and wrote up, or keep acting on a note that was later corrected.
 
-1. **What breaks?** (`blast_radius`) is a multi-hop walk over static `IMPORTS`, behavioural `CALLS`, and historical `CO_CHANGED_WITH` coupling mined from git. It flags **hidden traps**: files that always change together but have no static edge between them.
+1. **What breaks?** (`blast_radius`) is a multi-hop walk over static `IMPORTS`, behavioural `CALLS`, and historical `CO_CHANGED_WITH` coupling mined from git. It flags **hidden traps**: files that repeatedly change together but have no static edge between them.
 2. **What do we already know?** (`recall_lessons`) is semantic recall over the lessons agents have recorded. It runs as Relate's native filtered vector search, so superseded beliefs are dropped inside the index scan. Results are re-ranked by graph distance to the file being edited.
 3. **What changed in our understanding?** (`record_lesson`, `lesson_history`) is bi-temporal memory. A new lesson in the same `(file, slot)` closes the old one (`closedAt`, `validTo`) and links `(new)-[:SUPERSEDES]->(old)` in **one transaction**. Agents always see the current belief, and the full audit trail stays queryable, including "what did we believe on Nov 25?" (`--as-of 2026-11-25`).
 
@@ -159,7 +172,7 @@ There is also `risk_hotspots` (churn × fan-in × call-in × coupling × active 
 
 ## How it uses Relate
 
-- **Mode: single file**: `Database::open("data/relate-repo.rl")`, the Relate `.rl` bundle, for the CLI, the MCP server and the concurrency harness. The same graph is also hydrated into **`@relate/relate-wasm`** in the browser.
+- **Mode: single file**: `Database::open("data/relate-repo.rl")`, the Relate `.rl` bundle, for the CLI, the MCP server and the concurrency harness. Two projections of the store are hydrated into **`@relate/relate-wasm`** in the browser.
 - **Why this mode:**
   - **The memory lives with the code.** The `.rl` is one 24 MB file committed next to the source, so `git clone` gives every agent and every judge the same topology and the same memory. There is no database server to provision and no connection string.
   - **Durable and transactional.** Writes go through Relate's fsynced WAL with Parquet checkpoints. After bulk indexing, RepoCortex compacts the bundle with `Database::clone` (snapshot + empty WAL). That took the store from 96 MB to about 24 MB.
@@ -213,22 +226,16 @@ The committed store [`data/relate-repo.rl`](data/relate-repo.rl) indexes **relat
 
 ## Three ways it reaches an agent
 
-- **Before an edit, automatically: a Claude Code hook.** `repocortex hook` reads the `PreToolUse` event for `Edit`/`Write` and returns `additionalContext`: what depends on the file, its hidden co-change partners and every active agent lesson. The agent sees it before it writes a line. Unknown files and bad input exit silently, so the hook can never break a session. Drop [`examples/claude-code-settings.json`](examples/claude-code-settings.json) into `.claude/settings.json`.
-- **Before a commit: `repocortex query review`.** It diffs the working tree (or `--git A..B`, or explicit files) and lists co-change partners missing from the change, hidden ones first, plus warnings and a verdict (`OK` / `CHECK` / `REVIEW`). The same check is the MCP tool `review_changes`.
+- **Before an edit, automatically: a Claude Code hook.** `repocortex hook` reads the `PreToolUse` event for `Edit`/`Write` and returns `additionalContext`: what depends on the file, its hidden co-change partners and every active agent lesson. The agent sees it before it writes a line. The hook skips unknown files. Drop [`examples/claude-code-settings.json`](examples/claude-code-settings.json) into `.claude/settings.json`.
+- **Before a commit: `repocortex query review`.** It diffs the working tree (or `--git A..B`, or explicit files) and lists co-change partners missing from the change, hidden ones first, plus warnings and a verdict (`OK` / `CHECK` / `REVIEW`, or `UNASSESSED` when there are no known changes). The same check is the MCP tool `review_changes`.
 - **Any time, on demand: 8 MCP tools** over stdio (below).
 
-<p align="center">
-  <img src="docs/img/shot-review.png" width="900" alt="Review a change in the web explorer: co-change partners of plan_node/mod.rs missing from the change, HIDDEN ones first, with their agent warnings">
-  <br>
-  <sub>The same review in the browser: <b>HIDDEN</b> partners have no import or call to anything you touched.</sub>
-</p>
+You need Rust (the pinned `rust-toolchain.toml` makes `rustup` fetch 1.99.1, which `relate` 1.6 requires), git and Node 22. Everything runs offline after the first `cargo build`/`npm install`.
 
-You need Rust (the pinned `rust-toolchain.toml` makes `rustup` fetch 1.99.1, which `relate` 1.6 requires), git and Node 20+. Everything runs offline after the first `cargo build`/`npm install`.
-
-### CLI on the committed store (about 60 s, mostly the first compile)
+### CLI on the committed store
 
 ```bash
-git clone <this repo> repocortex && cd repocortex
+git clone https://github.com/ethaenall/repocortex.git && cd repocortex
 cargo build --release
 ./target/release/repocortex demo                                   # narrated 7-step tour
 ./target/release/repocortex query review relate/relate/src/plan_node/mod.rs   # what would this change forget?
@@ -273,7 +280,7 @@ printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol
 cd web && npm install && npm run dev        # or: npm run build && npx vite preview
 ```
 
-Open the printed URL and press **▶ Play the guided story** (or open `/?story=1`): a captioned, auto-advancing tour that runs each query live and zooms the graph to its result. Arrow keys step through it, Esc closes it. The page boots Relate in WebAssembly and hydrates the exported subgraph. It also offers four one-click presets (**Blast Radius**, **Hidden Co-Change Traps**, **Risk Hotspots**, **Bi-Temporal Agent Lessons**), a **review a change** panel (type files or shift-click nodes, then *What did I forget?*), a **time-travel slider** ("what did agents believe on date X", an as-of query on the bi-temporal fields), **semantic recall** (embedded in the browser, then `SEARCH … VECTOR INDEX` in WASM), and a free Cypher editor with timings. Click any file node for its symbols and active warnings; the camera zooms to its neighbourhood. `web/dist/` is a static site that deploys to GitHub Pages as-is (relative `base`).
+Choose **Graph explorer** and press **Play graph tour** (or open `/?story=1`): a captioned, auto-advancing tour that runs each query live and zooms the graph to its result. Arrow keys step through it, Esc closes it. The page boots Relate in WebAssembly and hydrates the exported subgraph. It also offers four one-click presets (**Blast Radius**, **Hidden Co-Change Traps**, **Risk Hotspots**, **Bi-Temporal Agent Lessons**), a **review a change** panel (type files or shift-click nodes, then *What did I forget?*), a **time-travel slider** ("what did agents believe on date X", an as-of query on the bi-temporal fields), **semantic recall** (embedded in the browser, then `SEARCH … VECTOR INDEX` in WASM), and a free Cypher editor with timings. Click any file node for its symbols and active warnings; the camera zooms to its neighbourhood. `web/dist/` is a static site that deploys to GitHub Pages as-is (relative `base`).
 
 ### Inspect the store with the official Relate CLI
 
@@ -307,8 +314,8 @@ relate info --database data/relate-repo.rl
 | `src/mine.rs` | Mines lessons from git history: reverts, fix-ups, missed partners, ticket arcs, churn, with provenance and real-time supersession |
 | `src/seed.rs` | Deterministic demo memory: 16 lessons by 4 simulated agents about real relatedb/relate files and symbols, with 4 later corrections (these are illustrative RepoCortex demo notes, not statements by the Relate maintainers) |
 | `src/export.rs` | Core-subgraph JSON export for the browser |
-| `tests/integration.rs` | 9 end-to-end tests on temp `.rl` files: real git fixture (Rust + Python + TS), supersession atomicity + rollback, all queries, MCP handler + stdio transport + shared-file lease behaviour, 4-thread swarm, export/compaction, review + backtest + the Claude Code hook binary |
-| `web/` | Vite + TypeScript + `@relate/relate-wasm` explorer, hand-rolled canvas force graph, no other runtime deps |
+| `tests/integration.rs` | 10 end-to-end tests on temp `.rl` files: real git fixture (Rust + Python + TS), supersession atomicity + rollback, all queries, MCP handler + stdio transport + shared-file lease behaviour, 4-thread swarm, export/compaction, review + backtest + the Claude Code hook binary |
+| `web/` | TypeScript, Vite, Lucide, Geist, Relate WASM and a second WASM module compiled from the Rust ranker |
 
 </details>
 
@@ -316,7 +323,7 @@ relate info --database data/relate-repo.rl
 <summary><b>Where the data lives</b></summary>
 
 - **`data/relate-repo.rl`**: the single-file Relate store. It holds the whole topology, git history, agent memory, constraints and both vector indexes. Every CLI command, the MCP server and `relate` itself open this file.
-- **`web/public/relate-repo.seed.json`**: a ~740 KB export of the core subgraph made by `repocortex export-web` from `data/relate-repo.rl`. It has the top 124 files by risk, their top 348 symbols, `IMPORTS`, `CALLS`, `CO_CHANGED_WITH`, and every `Episode`, `Lesson` (with its FLOAT32 embedding) and `SUPERSEDES` edge. The browser hydrates it into an in-memory `RelateDb`.
+- **`web/public/relate-repo.seed.json`** holds the ranker inputs for 3,265 paths and 1,249 commits with indexed file changes. The graph explorer also has a 184-file projection, 522 symbols and all 122 lessons. The original store contains 1,479 commits including those with no indexed changes.
 
 </details>
 
@@ -333,7 +340,7 @@ relate info --database data/relate-repo.rl
 
 ## Rebuild everything from scratch
 
-Clone relatedb/relate → index → seed memory → mine lessons from git → export → bench → tests → CLI check → web build:
+For an experiment on the latest upstream history, run the script below **in a disposable checkout**. It replaces the store and browser export. Use the committed store and the commands above to reproduce the published benchmark.
 
 ```bash
 ./scripts/verify.sh

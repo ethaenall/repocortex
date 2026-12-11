@@ -84,7 +84,11 @@ plus 200 candidates sampled uniformly (deterministic xorshift).
 * **Reproduce:** `repocortex query backtest --fit` refits both models on the
   same windows. It prints the linear weights, the in-sample and LOWO scores per
   window for both, and whether the boosted model is identical to the shipped
-  `src/review/ranker_model.json`. It is identical, byte for byte. Use
+  `src/review/ranker_model.json`. The frozen model predates the switch to portable `libm` for native and
+  WebAssembly feature calculations. A fresh fit on this build returned
+  `matches_shipped: false`. Use the committed model and `query backtest`
+  to reproduce inference. The training command does not replace the frozen model
+  unless directed to do so. Use
   `--model-out PATH` to write it. Training five models (all windows plus four
   folds) takes about 60 s on 4 cores.
 
@@ -105,7 +109,7 @@ large" and "an import link from a hub means little", which a linear score cannot
 
 ## Results (`repocortex query backtest`)
 
-### Test window: commits 1–60, held out (532 trials, scored once)
+### Test window: commits 1–60, held out (532 trials, frozen model)
 
 | method | top-1 | top-5 | top-10 | MRR |
 |---|---:|---:|---:|---:|
@@ -114,14 +118,14 @@ large" and "an import link from a hub means little", which a linear score cannot
 | git co-change only | 11.3 | 25.0 | 36.7 | 0.189 |
 | v1: 4·co-change + imports | 15.8 | 34.0 | 47.4 | 0.255 |
 | v2: linear, 13 features (previous) | 22.0 | 46.6 | 56.8 | 0.335 |
-| as shipped in review | 19.7 | 50.6 | **66.5** | 0.329 |
-| **RepoCortex boosted ranker** | **24.1** | **51.9** | **66.5** | **0.369** |
+| as shipped in review | 19.7 | 50.4 | **66.5** | 0.329 |
+| **RepoCortex boosted ranker** | **24.1** | **51.9** | **66.5** | **0.368** |
 
 That is 2.40× the import graph and +17.9 points over v1 at top-5. Over the linear
-v2 it gains +5.3 points top-5, +9.7 points top-10 and +0.034 MRR. About 2 of
+v2 it gains +5.3 points top-5, +9.7 points top-10 and +0.033 MRR. About 2 of
 those top-5 points come from brand-new files (see the leak note below). On files
-that already existed, with strictly point-in-time candidates, the gain is +3.8
-points top-5 (47.7% → 51.5%) and +0.021 MRR.
+that already existed, with strictly point-in-time candidates, the gain is +3.6
+points top-5 (47.7% → 51.3%) and +0.022 MRR.
 
 ### Every window
 
@@ -132,21 +136,21 @@ less history behind it.
 
 | window | role | trials | imports@5 | v1@5 | v2@5 | ours@1 | ours@5 | ours@10 | MRR |
 |---|---|---:|---:|---:|---:|---:|---:|---:|---:|
-| 1–60 | **held-out (test)** | 532 | 21.6 | 34.0 | 46.6 | 24.1 | **51.9** | 66.5 | 0.369 |
+| 1–60 | **held-out (test)** | 532 | 21.6 | 34.0 | 46.6 | 24.1 | **51.9** | 66.5 | 0.368 |
 | 61–120 | fit, LOWO | 598 | 18.6 | 26.9 | 42.6* | 24.2 | 44.5 | 57.2 | 0.343 |
 | 121–180 | fit, LOWO | 581 | 23.1 | 29.1 | 46.0* | 24.8 | 50.1 | 61.8 | 0.368 |
 | 181–240 | fit, LOWO | 439 | 23.9 | 32.3 | 46.9* | 21.0 | 51.5 | 61.5 | 0.341 |
 | 241–300 | fit, LOWO | 650 | 18.0 | 35.4 | 45.4* | 18.0 | 43.5 | 56.5 | 0.303 |
 | *pooled fit LOWO* | | 2,268 | | | 45.1* | 22.0 | 47.0 | 59.0 | 0.338 |
-| 301–360 | held-out (older) | 615 | 15.8 | 26.3 | 40.7 | 19.3 | 46.2 | 57.7 | 0.317 |
-| 361–420 | held-out (older) | 441 | 20.6 | 28.8 | 43.1 | 22.2 | 47.4 | 59.2 | 0.341 |
+| 301–360 | held-out (older) | 615 | 15.8 | 26.3 | 40.7 | 19.3 | 46.0 | 57.7 | 0.317 |
+| 361–420 | held-out (older) | 441 | 20.6 | 28.8 | 43.1 | 22.2 | 47.6 | 59.2 | 0.342 |
 | 421–480 | held-out (older) | 608 | 22.4 | 30.6 | 43.1 | 19.6 | 46.2 | 60.0 | 0.324 |
 | 481–540 | held-out (older) | 438 | 22.4 | 33.8 | 42.7 | 17.4 | 47.9 | 61.9 | 0.318 |
 | 541–600 | held-out (older) | 483 | 18.8 | 28.0 | 41.0 | 20.5 | 44.1 | 57.8 | 0.318 |
 
 \* linear LOWO. `backtest --skip 300` reproduces the older rows and `--fit` the
 LOWO rows. The boosted model beats the linear one in every held-out window: by
-+3.1 to +5.5 points top-5 and +0.004 to +0.042 MRR. In pooled fit LOWO it wins
++3.1 to +5.5 points top-5. In pooled fit LOWO it wins
 by +1.9 points top-5, +2.9 top-10 and +0.010 MRR. Three of the four fit windows
 favour it, by +1.9 to +4.6 points. Window 241–300 favours the linear model
 (43.5 vs 45.4). So expect +2 to +5 points, not a step change.
@@ -188,8 +192,8 @@ cannot know at all. The numbers come from the ceiling block of `query backtest`
 | test window, existing files only (470 trials) | top-1 | top-5 | top-10 | MRR |
 |---|---:|---:|---:|---:|
 | linear v2 | 23.2 | 47.7 | 58.1 | 0.346 |
-| boosted, candidates from today's index | 23.4 | 51.3 | 66.2 | 0.365 |
-| boosted, **only files that existed before the commit** (strict point-in-time) | 23.6 | **51.5** | 66.2 | 0.368 |
+| boosted, candidates from today's index | 23.4 | 51.3 | 66.2 | 0.364 |
+| boosted, **only files that existed before the commit** (strict point-in-time) | 23.6 | **51.3** | 66.2 | 0.368 |
 
 * **No-tie files (2–5%) are hopeless by construction.** Neither ranker puts any
   of them in the top 10.
@@ -223,14 +227,14 @@ file this change needed.
 |---|---:|---:|---:|---:|
 | 2 | 3.4% | 100% | 27.8 → 27.8 | 0.196 → 0.237 |
 | 3–5 | 7.9% | 83% | 57.1 → 64.3 | 0.413 → 0.471 |
-| 6–10 | 25.9% | 80% | 52.9 → 62.3 | 0.373 → 0.431 |
-| 11–20 | 50.4% | 88% | 42.2 → 45.9 | 0.317 → 0.332 |
+| 6–10 | 25.9% | 80% | 52.9 → 63.0 | 0.373 → 0.430 |
+| 11–20 | 50.4% | 88% | 42.2 → 45.5 | 0.317 → 0.331 |
 | 21–40 | 12.4% | 88% | 50.0 → 53.0 | 0.322 → 0.361 |
 
 Hiding one of two files leaves a single clue: 2-file commits are the hardest.
 But more files do not mean easier. 11–20-file commits are half of all trials and
 the second-hardest, because those changes sweep a whole subsystem, and the clues
-point at dozens of siblings equally. The sweet spot is 3–10 files (62–64% top-5).
+point at dozens of siblings equally. The sweet spot is 3–10 files (63–64% top-5).
 
 ### What else we tried, and why it is not higher
 
@@ -297,7 +301,7 @@ features with the most total split gain are `import_walk` (far ahead),
 softmax `score`, the "chance" shown). Within that list, hidden partners come
 first: git ties them to the change under the stored-edge rule (≥ 2 commits,
 confidence ≥ 0.25), and no import or call does. The backtest measures that exact
-order as "as shipped in review": 50.6% top-5 and 66.5% top-10 on the test window.
+order as "as shipped in review": 50.4% top-5 and 66.5% top-10 on the test window.
 That is 1.3 points below the pure ranker at top-5 and 0.04 below in MRR: promoting
 hidden partners costs top-1, but they are shown separately as alarms anyway.
 
@@ -317,7 +321,7 @@ usually not the most likely forgotten file.
   (IDF) and the set of existing files come from the current index, not from the
   state at each test commit. Co-change, churn and recency are strictly
   point-in-time. The brand-new-file effect above is this leak, made visible.
-  The strict point-in-time number for existing files is 51.5% top-5.
+  The strict point-in-time number for existing files is 51.3% top-5.
 * **Short history.** One month of commits. Trials come in clusters: a 40-file
   commit contributes 40 correlated trials, so a window's top-5 has a standard
   error of a few points. Differences under about 2 points are noise, and a single
@@ -327,7 +331,7 @@ usually not the most likely forgotten file.
   `repocortex query backtest --fit` on your own store and compare its LOWO
   numbers, linear vs. boosted, against `backtest`.
 * **Exploration hygiene.**
-  * Previous round: two over-complete prototype linear models were scored once on
+  * Previous round: two over-complete prototype linear models were frozen model on
     the test window (43.4% and 44.4% top-5).
   * This round: the ceiling classification (class shares, coverage, the v2
     ranker per class and per commit size) was computed on the test window before
@@ -335,7 +339,7 @@ usually not the most likely forgotten file.
     choice used the test numbers.
   * Features, learner and parameters were chosen on fit-window LOWO only. The
     frozen model was checked once on the older windows 301–600, then the test
-    window was scored once. Nothing was changed after that.
+    window was frozen model. Nothing was changed after that.
 * **The hard cases.** Of the 69 test trials whose hidden file has no import link
   to the rest of the commit, the boosted ranker puts 14 in its top 5 (v2: 7).
 * **Speed.** `backtest` replays five windows, one per thread: about 7 s on the

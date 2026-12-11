@@ -287,3 +287,37 @@ fn boosted_trees_learn_a_nonlinear_ranking() {
     let a = boost::fit_scale(&scores);
     assert!(a.is_finite() && a > 0.0, "{a}");
 }
+
+#[test]
+fn portable_review_retains_evidence_and_test_gaps() {
+    let c = corpus();
+    let mut snapshot = review::Snapshot::new(&c);
+    let rebuilt = snapshot.corpus().unwrap();
+    let files = sv(&["src/wal.rs", "web/app.ts"]);
+    let plan = review::plan(&rebuilt, &files);
+    assert_eq!(review::plan(&c, &files), plan);
+    let check = &plan["hidden_partners"][0];
+    assert_eq!(check["file"], "src/checkpoint.rs");
+    assert!(check["without_history_rank"].is_null());
+    assert_eq!(check["evidence"][0]["recent_commits"], serde_json::json!(["c3","c2","c1"]));
+    assert_eq!(plan["test_plan"]["tests"][0]["file"], "tests/wal.rs");
+    assert_eq!(plan["test_plan"]["unmatched"], serde_json::json!(["web/app.ts"]));
+    assert_eq!(review::plan(&c, &sv(&["missing.rs"]))["verdict"], "UNASSESSED");
+    snapshot.calls.push((0, usize::MAX));
+    assert!(snapshot.corpus().is_err());
+}
+
+#[test]
+fn replay_matches_ledger_and_stops_before_the_commit() {
+    let c = corpus();
+    for entry in review::ledger(&c) {
+        let index = entry[0].as_u64().unwrap() as usize;
+        let hidden = entry[1].as_u64().unwrap() as usize;
+        let replay = review::replay_trial(&c, index, hidden).unwrap();
+        assert_eq!(replay["rank"], entry[2]);
+        assert_eq!(replay["imports_rank"], entry[3]);
+        assert_eq!(replay["existing"], index > 0);
+        assert!(!replay["given"].as_array().unwrap().contains(&replay["answer"]));
+    }
+    assert!(review::replay_trial(&c, 0, usize::MAX).is_none());
+}

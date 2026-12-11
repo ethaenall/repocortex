@@ -129,14 +129,23 @@ pub fn export(conn: &mut Connection, opts: &ExportOptions) -> Result<Json> {
         Default::default(),
     )?;
     let stats = db::stats(conn)?;
+    let corpus = crate::review::Corpus::load(conn)?;
+    let revisions = db::rows(conn,
+        "MATCH (c:Commit) RETURN c.sha AS sha, c.message AS message, toString(c.timestamp) AS date ORDER BY sha",
+        Default::default())?;
+    let snapshot = crate::review::Snapshot::new(&corpus);
+    let trials = crate::review::ledger(&corpus);
     Ok(json!({
+        "snapshot": snapshot,
+        "revisions": revisions,
+        "trials": trials,
         "meta": {
             "source": "https://github.com/relatedb/relate",
             "store": "data/relate-repo.rl",
             "generator": format!("repocortex {}", env!("CARGO_PKG_VERSION")),
             "full_store": stats,
             "exported": {
-                "files": files.len(), "symbols": symbols.len(), "calls": calls.len(), "imports": imports.len(),
+                "ranked_files": corpus.paths.len(), "trials": trials.len(), "files": files.len(), "symbols": symbols.len(), "calls": calls.len(), "imports": imports.len(),
                 "co_changed": cochanges.len(), "episodes": episodes.len(), "lessons": lessons.len(),
                 "mined_lessons": mined, "seed_lessons": seeded,
                 "supersedes": supersedes.len()

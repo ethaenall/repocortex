@@ -1,0 +1,50 @@
+# From a diff to a review
+
+## Follow one warning
+
+1. Open Change review with the bundled project. The selected file produces query plans. **Code only** hides the orange overlay on the map, leaving import and call links. The rest of the review, including the exported report, uses all signals.
+2. Turn on **With Git**. The strongest hidden partner is `relate/relate-model/src/plan_wire.rs`. The file never enters the no-history candidate set. Its rank with history is #9. The Hidden tab sorts by coupling strength, while Ranked sorts by model score.
+3. Open **Evidence**. The browser sends the two paths as parameters to Relate. It joins the files through commits, excludes sweeps over 40 indexed files and returns 13 revisions. The native report includes five recent SHAs for each relationship. The browser lists every supporting commit.
+4. **Memory** returns active lessons for the change, the first ten review suggestions and hidden partners. The wire-format warning is a simulated example. The separate missed-partner lesson connects [the earlier commit](https://github.com/relatedb/relate/commit/e0b6ad7ff8a541774173d89f60a7e9ad479254e6) to [a follow-up](https://github.com/relatedb/relate/commit/33809c47e0d73821c92d01245579e6222967c917) on the same ticket. The association is a clue for a reviewer, not proof of intent.
+5. **Add to change** recalculates the review without changing any source files. **Copy for agent** and **Export review** include suggested checks, commit IDs, test links, unmatched files and active lessons.
+
+## How the browser works
+
+| Layer | Data and computation |
+|---|---|
+| Native Relate | The persisted [store](../data/relate-repo.rl) contains files, symbols, commits, authors, episodes and lessons. [Corpus::load](../src/review.rs) uses Cypher to project the full paths, directed imports, file-level calls and ordered commit membership. |
+| Review | [Engine](../web/src/engine.ts) rebuilds files, commits, MODIFIED and active or superseded lessons in an in-memory Relate database. The two query constants power the evidence and memory views. |
+| Rust WebAssembly | [The binding](../rank-wasm/src/lib.rs) compiles the same features, frozen trees, pair evidence, test selection and replay as native. It reads a compact projection with sorted path IDs and undirected file-level calls. No ranking service runs behind the UI. |
+| Graph explorer | A separate Relate instance hydrates the smaller symbol graph, vector index and lesson timeline. Its query editor and quick review operate on that projection. It always displays the bundled repository. |
+| Replay | The export includes an ordered ledger of native model and import ranks. Selecting a trial rebuilds its earlier history and runs inference again. The answer is excluded from the input. A mismatch is surfaced on reveal. The outcomes matrix includes misses, so use a random trial for a blind exercise. |
+
+**Test selection.** The planner considers ranked test files outside the diff, using path conventions to identify tests. Direct imports, calls, matching implementation and test names, or strong historical pairing can link a test to a changed implementation. At each step the planner selects the test linked to the most remaining files, breaking ties by model rank. It stops at five picks or when no new files are reached. This is a heuristic. It neither runs the tests nor measures coverage.
+
+**Interpreting the map.** The center groups selected files. Blue nodes are sampled from direct and second-hop code links. Orange nodes are the first eight hidden partners, with all reported partners available in the list. Disabling Git only affects the map. The file detail shows a separate model run with no history. This sensitivity check differs from the import-only baseline in Commit replay.
+
+## Rebuild and verify
+
+Use the pinned toolchain from the checkout root. The checked-in WebAssembly module lets someone run the app without a Rust installation.
+
+```sh
+rustup target add wasm32-unknown-unknown
+cargo install wasm-bindgen-cli --version 0.2.108 --locked
+./scripts/build-ranker.sh
+cargo build --release --locked
+./target/release/repocortex export-web --db data/relate-repo.rl --out web/public/relate-repo.seed.json
+cd web
+npm ci
+npm run build
+npm run test:ranker
+npm run test:embed
+npx playwright install chromium
+npm run test:browser
+```
+
+`npm run test:ranker` checks the bundled fixture. Keep custom snapshots separate. The test asserts native review parity for single, multiple and unknown files, including evidence and test selection. It also runs all 532 replay cases through WebAssembly. Both crates pin the same math library because small platform-specific rounding differences at tree thresholds can change ranks.
+
+## Privacy and limits
+
+A local export is loaded through the browser file picker for this tab. Reloading returns to the bundled repository. The snapshot command uses a disposable database, does not edit agent settings, and includes Git-mined lessons only. To include your own saved lessons, export an existing store. Review the contents before sharing a snapshot or sending a copied report to another tool.
+
+Git history is limited to indexed files and non-merge commits. The current code graph and path vocabulary can contain information from after a historical trial. Test results on Relate do not establish accuracy on other projects. The original frozen weights remain unchanged. See [ranking notes](RANKING.md) for the refit caveat.

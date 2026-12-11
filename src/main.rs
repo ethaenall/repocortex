@@ -88,6 +88,15 @@ enum Cmd {
         #[arg(long)]
         json: bool,
     },
+    /// Build a portable review from this checkout without replacing any existing store
+    Snapshot {
+        #[arg(default_value = ".")]
+        repo: PathBuf,
+        #[arg(long, default_value = "review.json")]
+        out: PathBuf,
+        #[arg(long, default_value_t = 500)]
+        max_commits: usize,
+    },
     /// Export the architectural core subgraph for the WASM explorer
     ExportWeb {
         #[arg(long, default_value_t = default_db())]
@@ -335,6 +344,31 @@ fn main() -> Result<()> {
             }
             anyhow::ensure!(report.lost_or_corrupt_writes == 0 && report.failed == 0, "swarm verification failed");
         }
+        Cmd::Snapshot { repo, out, max_commits } => {
+            let root = repo.canonicalize()?;
+            anyhow::ensure!(root.join(".git").exists(), "Pass a Git repository root");
+            let temp = tempfile::tempdir()?;
+            let path = temp.path().join("review.rl").to_string_lossy().into_owned();
+            let diff = git_changed(&root, None)?;
+            indexer::index_repo(&root, &path, &indexer::IndexOptions { max_commits, fresh: true })?;
+            let database = db::open(&path)?;
+            let mut c = database.connect()?;
+            mine::mine(&mut c, &root, &mine::MineOptions { max_commits, ..Default::default() })?;
+            let mut v = export::export(&mut c, &export::ExportOptions::default())?;
+            let known: std::collections::HashSet<_> = v["snapshot"]["paths"].as_array().unwrap().iter().filter_map(Json::as_str).collect();
+            let (changed, skipped): (Vec<_>, Vec<_>) = diff.into_iter().partition(|p| known.contains(p.as_str()));
+            v["meta"]["changed"] = json!(changed);
+            v["meta"]["skipped"] = json!(skipped);
+            v["meta"]["source"] = json!(root.file_name().unwrap_or_default().to_string_lossy());
+            v["meta"]["store"] = Json::Null;
+            let parent = out.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(std::path::Path::new("."));
+            std::fs::create_dir_all(parent)?;
+            let mut staged = tempfile::NamedTempFile::new_in(parent)?;
+            serde_json::to_writer(&mut staged, &v)?;
+            staged.persist_noclobber(&out).map_err(|e| anyhow::anyhow!("Cannot save {} (choose an unused --out path): {}",out.display(),e.error))?;
+            eprintln!("Open {} from the repository menu. Keep private snapshots local.", out.display());
+            print(&json!({"exported":v["meta"]["exported"],"changed":changed,"skipped":skipped}));
+        }
         Cmd::ExportWeb { db: path, out, max_files } => {
             let database = db::open_read_only(&path)?;
             let mut c = database.connect()?;
@@ -394,14 +428,14 @@ fn demo(path: &str) -> Result<()> {
 
 /// Files changed in `repo`: a revision range, or the working tree + index vs HEAD.
 fn git_changed(repo: &std::path::Path, range: Option<&str>) -> Result<Vec<String>> {
-    let mut args = vec!["diff", "--name-only", "--no-renames"];
+    let mut args = vec!["diff", "-z", "--name-only", "--no-renames"];
     match range {
         Some(r) => args.push(r),
         None => args.push("HEAD"),
     }
     let out = std::process::Command::new("git").arg("-C").arg(repo).args(&args).output()?;
     anyhow::ensure!(out.status.success(), "git diff failed: {}", String::from_utf8_lossy(&out.stderr));
-    Ok(String::from_utf8_lossy(&out.stdout).lines().filter(|l| !l.is_empty()).map(String::from).collect())
+    Ok(String::from_utf8_lossy(&out.stdout).split('\0').filter(|l| !l.is_empty()).map(String::from).collect())
 }
 
 /// Claude Code PreToolUse hook body. Returns the JSON to print, or None for "nothing to add".

@@ -3,3 +3,7 @@ web/node_modules
 web/dist
 *.compact.tmp.rl
 .DS_Store
+
+/rank-wasm/target
+web/test-results/
+web/playwright-report/

@@ -1,7 +1,7 @@
 //! Gradient-boosted regression trees trained with the LambdaRank objective:
 //! the second ranker of `review` / `backtest`. Small, dependency-free and
-//! deterministic (no bagging, no feature sampling), so `backtest --fit`
-//! rebuilds the shipped model file byte for byte.
+//! deterministic (no bagging, no feature sampling), with a frozen model
+//! for inference. See docs/RANKING.md for refitting and numerical differences.
 //!
 //! Training data: one group per backtest trial, row 0 the hidden file, the other
 //! rows sampled candidates. Trees grow leaf-wise on histogram bins (as in

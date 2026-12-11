@@ -1,0 +1,103 @@
+import { test, expect } from "@playwright/test";
+import { readFileSync } from "node:fs";
+test.beforeEach(async ({ page }) => {
+  page.on("pageerror", (e) => {
+    throw e;
+  });
+  await page.goto("./");
+  await expect(page.locator("#summary h2")).toHaveText("5 hidden links");
+});
+test("trace shared commits and rerun with the partner", async ({ page }) => {
+  await page.click("[data-act=code]");
+  await expect(page.locator(".maplabel.hot")).toHaveCount(0);
+  await page.click(".toggle [data-act=git]");
+  await page.click("[data-evidence]");
+  await expect(page.locator(".revision")).toHaveCount(13);
+  await expect(page.locator(".revision").first()).toContainText("ea7cd5ce");
+  await page.click("dialog [data-add]");
+  await expect(page.locator(".chip")).toHaveCount(2);
+  await expect(page.locator(".partners")).not.toContainText("plan_wire.rs");
+  await page.reload();
+  await expect(page.locator(".chip")).toHaveCount(2);
+  await page.click("[data-remove='1']");
+  await expect(page.locator("#summary h2")).toHaveText("5 hidden links");
+  await page.click("#tabs [data-tab=tests]");
+  await expect(page.locator("#list")).toContainText("subject_test.rs");
+  await page.click("#tabs [data-tab=memory]");
+  await expect(page.locator("#list")).toContainText("27 h later");
+  const download = page.waitForEvent("download");
+  await page.getByText("Export review").click();
+  const md = readFileSync(await (await download).path(), "utf8");
+  for (const s of ["plan_wire.rs", "subject_test.rs", "ea7cd5ce", "git-mined"])
+    expect(md).toContain(s);
+});
+test("keyboard search, unknown paths and model order", async ({ page }) => {
+  await page.getByText("Add file").click();
+  await page.click("summary");
+  await page.fill("#batch", "not-indexed");
+  await page.click("[data-act=batch]");
+  await expect(page.locator("#mismatch")).toContainText("not-indexed");
+  await page.fill("#search", "plan_wire.rs");
+  await page.press("#search", "Enter");
+  await expect(page.locator(".chip")).toHaveCount(2);
+  await page.click("#tabs [data-tab=ranked]");
+  await page.locator(".rankrow").first().click();
+  await expect(page.locator("dialog")).toContainText("Model rank");
+});
+test("guided demo, hit and miss replays", async ({ page }) => {
+  await page.click("#guide");
+  for (let i = 0; i < 3; i++) await page.click("[data-act=step]");
+  await expect(page.locator(".matrix button")).toHaveCount(532);
+  await page.click("[data-guess='0']");
+  await expect(page.locator(".answer")).toContainText("You found it");
+  await page.click("[data-filter=miss]");
+  await page.getByText("Reveal answer").click();
+  await expect(page.locator(".answer")).toContainText("Top-five miss");
+  await expect(page.locator(".answer")).not.toContainText("differs");
+  await page.click("[data-act=next]");
+  await expect(page.locator(".answer")).toHaveCount(0);
+});
+test("local changes stay out of URL", async ({ page }) => {
+  const seed = JSON.parse(readFileSync("public/relate-repo.seed.json", "utf8"));
+  seed.meta.changed = ["relate/relate-model/src/plan_keys.rs"];
+  await page.click("#repo");
+  await page.setInputFiles("#upload", {
+    name: "local.json",
+    mimeType: "application/json",
+    buffer: Buffer.from(JSON.stringify(seed)),
+  });
+  await expect(page.locator(".chip")).toContainText("plan_keys.rs");
+  expect(page.url()).not.toContain("plan_keys");
+  await page.click("#replayLink");
+  await expect(page.locator(".benchmark")).toContainText("frozen Relate model");
+});
+test("graph explorer, custom Cypher and recall", async ({ page }) => {
+  await page.click("#exploreLink");
+  await expect(page.locator("#boot")).toContainText("WASM ready");
+  await page.fill("#cypher", "MATCH (f:File) RETURN count(f) AS files");
+  await page.click("#run");
+  await expect(page.locator("#results")).toContainText("184");
+  await page.locator("#recall-form button").click();
+  await expect(page.locator("#results")).toContainText(/WAL/i);
+});
+for (const width of [320, 390, 768, 1024, 1440]) {
+  test("review at " + width + "px", async ({ page }) => {
+    await page.setViewportSize({ width, height: 800 });
+    await page.locator(".partner-row").nth(1).click();
+    await expect(page.locator(".detail h3")).toHaveText("plan_keys.rs");
+    await page.click("[data-evidence]");
+    await expect(page.locator(".revision")).toHaveCount(12);
+    await page.keyboard.press("Escape");
+    await page.click(".detail [data-add]");
+    await expect(page.locator(".chip")).toHaveCount(2);
+    expect(
+      await page.evaluate(() => document.documentElement.scrollWidth),
+    ).toBeLessThanOrEqual(width);
+    await page.click("#replayLink");
+    await page.click("[data-act=reveal]");
+    await expect(page.locator(".answer")).toBeVisible();
+    expect(
+      await page.evaluate(() => document.documentElement.scrollWidth),
+    ).toBeLessThanOrEqual(width);
+  });
+}

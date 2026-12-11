@@ -437,3 +437,24 @@ fn init_config_merges_and_is_idempotent() {
     assert!(repocortex::setup::install(r, "x.rl", "/bin/repocortex", true, false).is_err());
     assert_eq!(std::fs::read_to_string(r.join(".mcp.json")).unwrap(), "{oops");
 }
+
+#[test]
+fn snapshot_preserves_existing_memory_and_reports_tracked_changes() {
+    let repo = fixture();
+    let root = repo.path();
+    write(root, ".repocortex/cortex.rl", "existing agent memory");
+    write(root, "src/wal.rs", "pub fn sync() {}");
+    write(root, "Cargo.toml", "# changed");
+    let output = root.join("review.json");
+    let run = || Command::new(env!("CARGO_BIN_EXE_repocortex"))
+        .current_dir(root).args(["snapshot", "--out", "review.json"]).output().unwrap();
+    let r = run();
+    assert!(r.status.success(), "{}", String::from_utf8_lossy(&r.stderr));
+    let bytes = std::fs::read(&output).unwrap();
+    let export: Json = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(export["meta"]["changed"], json!(["src/wal.rs"]));
+    assert_eq!(export["meta"]["skipped"], json!(["Cargo.toml"]));
+    assert!(!run().status.success());
+    assert_eq!(std::fs::read(&output).unwrap(), bytes);
+    assert_eq!(std::fs::read_to_string(root.join(".repocortex/cortex.rl")).unwrap(), "existing agent memory");
+}

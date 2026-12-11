@@ -1,6 +1,7 @@
 //! RepoCortex: codebase topology + bi-temporal multi-agent memory, embedded in
 //! a single Relate `.rl` file.
 
+mod coupling;
 pub mod db;
 pub mod embed;
 pub mod export;

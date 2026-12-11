@@ -8,7 +8,11 @@ jobs:
         with: { fetch-depth: 0 }
       - uses: dtolnay/rust-toolchain@1.99.1
       - uses: Swatinem/rust-cache@v2
-      - run: cargo test --release
+      - run: cargo test --release --locked
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - name: Check shared model and embedding parity
+        run: cd web && npm run test:embed && npm run test:ranker
       - name: smoke the committed store
         run: |
           ./target/release/repocortex query stats
@@ -20,3 +24,5 @@ jobs:
       - uses: actions/setup-node@v4
         with: { node-version: 22 }
       - run: cd web && npm ci && npm run build
+      - run: cd web && npx playwright install --with-deps chromium
+      - run: cd web && npm run test:browser

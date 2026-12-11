@@ -632,3 +632,16 @@ body.ready .boot-orb { opacity: 0; pointer-events: none; visibility: hidden; tra
 #asof-count:empty { display: none; }
 .legend { gap: 4px 10px; padding: 5px 9px; font-size: 10.5px; }
 @media (max-width: 899px) { .legend { font-size: 11px; } }
+
+/* Shared workspace identity. Keep the graph's per-crate colors. */
+:root { --sans: "Geist Variable", sans-serif; --mono: "Geist Mono Variable", monospace; --accent: #66ecc4; }
+.top { background:#0f1319; border-bottom-color:#242c36; }
+.top::after { display:none }
+.top h1 { font-size:20px; letter-spacing:-.8px }
+.top .tag,.hint,.presets small { color:#a5b0bf }
+.presets .pi { color:var(--accent) }
+.top .play, .top .play.glow, .panel button.primary { background:var(--accent); color:#0a211b; box-shadow:none; border-radius:8px; animation:none }
+.top .play:hover, .panel button.primary:hover { background:#92ffdf }
+.explain a { color:var(--accent) }
+@media(max-width:899px){.top{flex-wrap:wrap}.top-right{flex-wrap:wrap}.top .boot.ok{display:none}.top .play{padding:7px 12px}}
+@media(prefers-reduced-motion:reduce){*,*:before,*:after{transition:none!important;animation:none!important}}
