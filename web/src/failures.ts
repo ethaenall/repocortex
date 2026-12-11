@@ -133,7 +133,7 @@ export class TestReports {
         ? `<strong>${this.summary()}</strong>
     ${this.current.comparison ? `<p>${this.comparison()}</p>` : ""}
     ${unmatched ? `<p>${plural(unmatched, "failure")} without an indexed file match. Include a repo-relative file attribute in the report.</p>` : ""}
-    ${linked.length ? `<p>Smallest set linked to all reachable failures<br><strong>${inspect.map(esc).join(", ")}</strong></p><p>Inspect shared commits and import paths.</p>${linked.map((t, i) => `<button class="outline" data-failure="${i}">${esc(t.file)}<b>${t.commits.length} Git · ${t.import_paths.length} paths</b>${icon("ChevronRight", 14)}</button>`).join("")}` : this.current.failed ? "<p>No links found in the top five.</p>" : ""}`
+    ${linked.length ? `<p>Smallest set linked to all reachable failures<br><strong>${inspect.map(esc).join(", ")}</strong></p><p>Inspect shared commits and import paths.</p>${linked.map((t, i) => `<button class="outline" data-failure="${i}">${esc(t.file)}<b>${t.commits.length} Git · ${plural(t.import_paths.length, "path")}</b>${icon("ChevronRight", 14)}</button>`).join("")}` : this.current.failed ? "<p>No links found in the top five.</p>" : ""}`
         : "<p>Connect failures to the top five suggestions. Import a rerun to see which tests recovered.</p>"
     }
     ${unexplained.length ? `<p>No linked candidate for ${unexplained.map(esc).join(", ")}.</p>` : ""}<div class="actions"><button class="outline" id="loadJUnit">${icon("Upload", 15)}${this.first ? "Compare rerun" : "Load JUnit XML"}</button>${this.first ? '<button id="clearJUnit">Clear</button>' : '<a class="plain" href="#proof">Try an example</a>'}</div>

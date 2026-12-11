@@ -1,10 +1,12 @@
 # RepoCortex
 
-**What did your coding agent forget to change?** RepoCortex finds missing files in a diff, shows the commits behind each warning and suggests tests. A single embedded [Relate](https://github.com/relatedb/relate) database connects source code, Git history and lessons from previous changes.
+**162 tests passed with a piece of a Flask change missing. Would your tests notice?**
 
-[Watch the narrated demo](docs/RepoCortex-demo.mp4) · [Inspect 95 test runs with missing files](docs/FAILURES.md) · [Check 982 cross-project trials](docs/VALIDATION.md) · [Inspect the actual store](data/relate-repo.rl) · [Connect an agent](#mcp-plug-it-into-claude-code-or-any-mcp-host)
+RepoCortex rolls back one file at a time in fresh Git clones and runs your tests. It uses [Relate](https://github.com/relatedb/relate) to connect each missing edit to the checks that caught it. It can show your coding agent what slipped through on its next review.
 
-![The producer of Relate query plans at the center of its code graph. Five orange links point to files missed by imports and calls.](docs/img/impact-map.png)
+[Watch the narrated demo](docs/RepoCortex-demo.mp4) · [Run Test lab on your branch](docs/TEST-LAB.md) · [Check 982 cross-project trials](docs/VALIDATION.md) · [Inspect the store](data/relate-repo.rl) · [Connect an agent](#mcp-plug-it-into-claude-code-or-any-mcp-host)
+
+![A matrix of recorded Flask results. All 162 checks stayed green when the template change was removed.](docs/img/test-lab.png)
 
 ## Try it in a minute
 
@@ -18,11 +20,21 @@ npm run dev
 
 Open the printed address. No database installation, API key or hosted model is needed. The exported data and Rust WebAssembly module are checked in.
 
-**Start with Run a failing test.** The progress bar reads 100% after just one of eight chunks. We deliberately omitted one file from a real Ky change. The import graph ranks it 19th. The local model puts it third. A failing test and 11 earlier joint commits move it to first. Choose **Restore body.ts & rerun** to execute both checks on the complete version of Ky.
+**Start in Test lab.** We deliberately rolled back each of four source files in [a Flask commit](https://github.com/pallets/flask/commit/c17f379390731543eea33a570a47bd4ef76a54fa). With the old template code, a plain “Hello” page told caches to vary the response by cookie. All 162 selected checks still passed.
+
+1. Choose **Add the missing test**. We wrote a regression test for the unexpected header. It passes on the complete change and fails on the rollback.
+2. Choose **Find the smallest set**. Two tests caught all four omissions. We ran that pair separately twice on each version. Remove either check to see which change slips through.
+3. Open **View Cypher** to see the query and download the evidence. The browser queries recorded results. The [CLI runs real tests on your own committed changes](docs/TEST-LAB.md).
+
+**Choose Run a live Ky test.** The progress bar reads 100% after just one of eight chunks. We deliberately omitted one file from a real Ky change. The import graph ranks it 19th. The local model puts it third. A failing test and 11 earlier joint commits move it to first. Choose **Restore body.ts & rerun** to execute both checks on the complete version of Ky.
 
 ![A live Ky regression with the five candidates ranked by earlier test relationships](docs/img/ky-test.png)
 
-Then return to the impact map.
+## What might your agent have forgotten?
+
+Choose **Review** to open the impact map. A single embedded database connects source code, Git history and lessons from previous changes.
+
+![The producer of Relate query plans and its five hidden partners](docs/img/impact-map.png)
 
 1. Pick **Code only** and then **With Git**. An agent is changing `plan_node/mod.rs`. The importer list misses a decoder in a different crate.
 2. Click **Trace 13 joint commits on map** and scrub through the changes. Open **Evidence** on `plan_wire.rs`. A live Cypher query finds **13 commits** that touched both. Use **Add to change** to rerank the remaining files, then reset. **Tests** names what to check, and **Copy for agent** includes the supporting commit IDs.

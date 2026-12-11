@@ -2134,3 +2134,18 @@ summary {
   white-space: nowrap;
   font-size: 11px;
 }
+@media (max-width: 1240px) {
+  .nav-long {
+    display: none;
+  }
+}
+@media (max-width: 1050px) and (min-width: 961px), (max-width: 720px) {
+  nav svg {
+    display: none;
+  }
+}
+@media (max-width: 370px) {
+  nav a {
+    font-size: 11px;
+  }
+}

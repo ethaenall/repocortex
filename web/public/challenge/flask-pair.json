@@ -1,0 +1,57 @@
+{
+  "format": "repocortex.challenge.v1",
+  "head": "c17f379390731543eea33a570a47bd4ef76a54fa",
+  "base": "27be9338405382445a7cb01151e084559b98d602",
+  "tests": [
+    [
+      "tests/test_basic.py",
+      "pytest",
+      "tests.test_basic",
+      "test_session_accessed"
+    ],
+    [
+      "tests/test_plain_template.py",
+      "pytest",
+      "tests.test_plain_template",
+      "test_plain_template"
+    ]
+  ],
+  "skipped": 0,
+  "experiments": [
+    {
+      "file": "src/flask/app.py",
+      "status": "caught",
+      "failed": [
+        0,
+        1
+      ]
+    },
+    {
+      "file": "src/flask/ctx.py",
+      "status": "caught",
+      "failed": [
+        0,
+        1
+      ]
+    },
+    {
+      "file": "src/flask/sessions.py",
+      "status": "caught",
+      "failed": [
+        0
+      ]
+    },
+    {
+      "file": "src/flask/templating.py",
+      "status": "caught",
+      "failed": [
+        1
+      ]
+    }
+  ],
+  "caught": 4,
+  "minimum": [
+    0,
+    1
+  ]
+}

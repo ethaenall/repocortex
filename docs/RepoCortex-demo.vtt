@@ -1,91 +1,91 @@
 WEBVTT
 
-00:00:00.200 --> 00:00:04.400
+00:00:00.210 --> 00:00:04.519
+One hundred and sixty two tests passed. A piece of the
+change was missing.
+
+00:00:05.010 --> 00:00:11.465
+We took a real Flask commit and rolled back four
+files, one at a time. Only the template change slipped
+through.
+
+00:00:11.910 --> 00:00:17.666
+A page that just says hello suddenly tells caches to
+vary by cookie. So we wrote a test for that.
+
+00:00:18.110 --> 00:00:23.388
+Now every rollback triggers a failure. Do we need all
+these tests to catch those four mistakes?
+
+00:00:23.810 --> 00:00:29.268
+Relate connects each rollback to the tests that caught
+it. RepoCortex finds the smallest set.
+
+00:00:29.710 --> 00:00:33.640
+Just two. We ran them separately, twice, and they
+still caught all four.
+
+00:00:34.110 --> 00:00:36.789
+Take either one away, and a mistake gets through.
+
+00:00:37.210 --> 00:00:43.025
+Try it on your branch. Save the results in Relate, and
+the next agent can see what your tests missed.
+
+00:00:43.510 --> 00:00:45.545
+What if you already have a failing test?
+
+00:00:46.610 --> 00:00:50.700
 This download says it's done. Only one eighth of the
 data has arrived.
 
-00:00:04.800 --> 00:00:12.749
-We deliberately left one file out of a real change to
-an open source HTTP client. Seven progress events are
-wrong.
-
-00:00:13.100 --> 00:00:20.143
+00:00:51.210 --> 00:00:58.143
 Imports ranked the missing file nineteenth. Our local
 model ranked it third. Add the failing test, and it
 jumps to first.
 
-00:00:20.500 --> 00:00:24.963
+00:00:58.610 --> 00:01:02.963
 Relate found eleven earlier commits connecting that
 test to the same file.
 
-00:00:25.300 --> 00:00:29.425
+00:01:03.410 --> 00:01:07.425
 Restore just that file. Both tests pass, right here in
 your browser.
 
-00:00:29.800 --> 00:00:33.655
-Double the size. It still works. Here's the exact code
-change.
-
-00:00:34.000 --> 00:00:37.243
+00:01:07.910 --> 00:01:11.043
 Now take your agent's next change. What might it
 forget?
 
-00:00:37.600 --> 00:00:41.518
-In Relate's own codebase, 47 files import this one.
+00:01:11.510 --> 00:01:15.318
+In Relate's own codebase, forty seven files import
+this one.
 
-00:00:41.900 --> 00:00:44.945
+00:01:15.810 --> 00:01:18.745
 Turn on Git history, and five more files light up.
 
-00:00:45.300 --> 00:00:50.006
+00:01:19.210 --> 00:01:23.806
 Scrub through those commits. Each dot lights up when
 its file actually changed.
 
-00:00:50.400 --> 00:00:56.323
-This decoder changed alongside the producer 13 times.
-No direct code link explains it.
+00:01:24.310 --> 00:01:30.123
+This decoder changed alongside the producer thirteen
+times. No direct code link explains it.
 
-00:00:56.700 --> 00:01:00.911
-Here's the actual graph query. Relate runs it inside
-your browser.
-
-00:01:01.300 --> 00:01:03.611
-But would it have helped before a real fix?
-
-00:01:04.400 --> 00:01:08.917
-Take this pull request. We rebuilt the graph at its
-parent, before the change.
-
-00:01:09.300 --> 00:01:14.883
-The model ranked this file 58th. A separate graph rule
-still flagged it among six files.
-
-00:01:15.200 --> 00:01:18.161
-27 hours later, a follow up changed it.
-
-00:01:18.500 --> 00:01:21.203
-That's one example. What about other projects?
-
-00:01:21.600 --> 00:01:28.783
+00:01:30.610 --> 00:01:37.683
 We froze the algorithm, then tested it on four fresh
 projects. Every change gets its own historical graph.
 
-00:01:29.100 --> 00:01:36.443
+00:01:38.110 --> 00:01:45.343
 Give it five guesses, and the local model finds two
-hundred and 47 files. Imports find 119.
+hundred and forty seven files. Imports find one
+hundred and nineteen.
 
-00:01:36.800 --> 00:01:41.157
+00:01:45.810 --> 00:01:50.057
 And here are the cases where learning from this
 project made the prediction worse.
 
-00:01:41.500 --> 00:01:45.728
-Load your own test results to trace failures, then
-compare the rerun.
-
-00:01:46.100 --> 00:01:49.458
+00:01:50.510 --> 00:01:53.758
 Send your agent a review backed by exact commit IDs.
 
-00:01:49.800 --> 00:01:52.064
-You can do this on your own branch, locally.
-
-00:01:52.900 --> 00:01:56.163
+00:01:54.210 --> 00:01:57.363
 RepoCortex. Find what your agent left behind.

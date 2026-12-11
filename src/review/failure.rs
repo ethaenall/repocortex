@@ -22,13 +22,13 @@ fn resolve(c: &Corpus, raw: &str) -> Option<usize> {
 }
 
 #[derive(PartialEq, Eq, Clone, Copy)]
-enum Status {
+pub(crate) enum Status {
     Pass,
     Fail,
     Skip,
 }
-type Run = BTreeMap<[String; 4], (Option<usize>, Status)>;
-fn parse(c: &Corpus, text: &str) -> Result<Run, String> {
+pub(crate) type Run = BTreeMap<[String; 4], (Option<usize>, Status)>;
+pub(crate) fn parse(c: Option<&Corpus>, text: &str) -> Result<Run, String> {
     if text.len() > MAX_REPORT {
         return Err("JUnit XML exceeds 8 MiB".into());
     }
@@ -45,6 +45,15 @@ fn parse(c: &Corpus, text: &str) -> Result<Run, String> {
     ) {
         return Err("Expected JUnit XML with a testsuite or testsuites root".into());
     }
+    // A challenge needs comparable assertion outcomes, never setup errors.
+    if c.is_none()
+        && doc.descendants().any(|n| {
+            n.has_tag_name("error")
+                || (n.is_element() && n.attribute("errors").is_some_and(|v| v != "0"))
+        })
+    {
+        return Err("JUnit contains errors".into());
+    }
     let mut run = Run::new();
     for node in doc.descendants().filter(|n| n.has_tag_name("testcase")) {
         let suite = node.ancestors().find(|n| n.has_tag_name("testsuite"));
@@ -52,13 +61,16 @@ fn parse(c: &Corpus, text: &str) -> Result<Run, String> {
             .attribute("file")
             .or_else(|| suite.and_then(|s| s.attribute("file")))
             .unwrap_or("");
-        let file = resolve(c, path);
+        let file = c.and_then(|c| resolve(c, path));
         let name = node
             .attribute("name")
             .filter(|s| !s.trim().is_empty())
             .ok_or("Missing test name")?;
         let key = [
-            file.map(|i| c.paths[i].as_str()).unwrap_or(path).to_owned(),
+            file.zip(c)
+                .map(|(i, c)| c.paths[i].as_str())
+                .unwrap_or(path)
+                .to_owned(),
             suite
                 .and_then(|s| s.attribute("name"))
                 .unwrap_or("")
@@ -83,6 +95,27 @@ fn parse(c: &Corpus, text: &str) -> Result<Run, String> {
             );
         }
     }
+    if c.is_none() {
+        let root = doc.root_element();
+        for (key, count) in [
+            ("tests", run.len()),
+            (
+                "failures",
+                run.values().filter(|(_, s)| *s == Status::Fail).count(),
+            ),
+            (
+                "skipped",
+                run.values().filter(|(_, s)| *s == Status::Skip).count(),
+            ),
+        ] {
+            if root
+                .attribute(key)
+                .is_some_and(|v| v.parse::<usize>() != Ok(count))
+            {
+                return Err("JUnit totals disagree with test cases".into());
+            }
+        }
+    }
     if run.is_empty() {
         return Err("No test cases found".into());
     }
@@ -91,8 +124,8 @@ fn parse(c: &Corpus, text: &str) -> Result<Run, String> {
 
 /// A failed test missing from the second run must never count as a fix.
 pub fn junit(c: &Corpus, before: &str, after: Option<&str>) -> Result<Json, String> {
-    let first = parse(c, before)?;
-    let second = after.map(|s| parse(c, s)).transpose()?;
+    let first = parse(Some(c), before)?;
+    let second = after.map(|s| parse(Some(c), s)).transpose()?;
     let latest = second.as_ref().unwrap_or(&first);
     let mut passed = 0;
     let mut skipped = 0;

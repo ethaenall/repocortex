@@ -13,7 +13,7 @@ use std::{
 };
 use tempfile::TempDir;
 
-fn git(root: &Path, args: &[&str]) -> Result<String> {
+pub(crate) fn git(root: &Path, args: &[&str]) -> Result<String> {
     let result = Command::new("git")
         .arg("-C")
         .arg(root)
@@ -28,7 +28,7 @@ fn git(root: &Path, args: &[&str]) -> Result<String> {
     );
     Ok(String::from_utf8(result.stdout)?)
 }
-fn resolve(root: &Path, name: &str) -> Result<String> {
+pub(crate) fn resolve(root: &Path, name: &str) -> Result<String> {
     Ok(git(
         root,
         &[
@@ -41,7 +41,7 @@ fn resolve(root: &Path, name: &str) -> Result<String> {
     .trim()
     .into())
 }
-fn diff(root: &Path, base: &str, head: &str) -> Result<Vec<String>> {
+pub(crate) fn diff(root: &Path, base: &str, head: &str) -> Result<Vec<String>> {
     Ok(git(
         root,
         &[
@@ -59,13 +59,13 @@ fn diff(root: &Path, base: &str, head: &str) -> Result<Vec<String>> {
     .collect())
 }
 
-struct Sandbox {
+pub(crate) struct Sandbox {
     _temp: TempDir,
-    tree: PathBuf,
+    pub(crate) tree: PathBuf,
     path: String,
 }
 impl Sandbox {
-    fn new(root: &Path) -> Result<Self> {
+    pub(crate) fn new(root: &Path) -> Result<Self> {
         let root = root.canonicalize()?;
         ensure!(root.join(".git").exists(), "Pass a Git repository root");
         let temp = tempfile::tempdir()?;

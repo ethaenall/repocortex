@@ -118,6 +118,36 @@ enum Cmd {
         #[arg(long)]
         json: bool,
     },
+    /// Test the tests. Roll back one changed source at a time in fresh clones.
+    Challenge {
+        #[arg(default_value = ".")]
+        repo: PathBuf,
+        #[arg(long)]
+        base: String,
+        #[arg(long, default_value = "HEAD")]
+        head: String,
+        /// Limit to specific changed source paths (repeatable, up to 12).
+        #[arg(long = "file")]
+        files: Vec<String>,
+        /// Time limit in seconds for each invocation.
+        #[arg(long, default_value_t = 120)]
+        timeout: u64,
+        /// Write the graph evidence for browser replay.
+        #[arg(long)]
+        out: Option<PathBuf>,
+        /// Save stable observations in this existing index for future reviews.
+        #[arg(long, requires = "suite")]
+        remember: Option<String>,
+        /// Name for the test selection, e.g. unit-tests.
+        #[arg(long, requires = "remember")]
+        suite: Option<String>,
+        /// Fail CI if any rollback survives or cannot be measured.
+        #[arg(long)]
+        strict: bool,
+        /// Trusted command after --. Write JUnit to {junit} or REPOCORTEX_JUNIT.
+        #[arg(last = true, required = true, num_args = 1..)]
+        command: Vec<String>,
+    },
     /// Review a Git branch from the merge base, optionally exporting a browser snapshot
     Pr {
         #[arg(default_value = ".")]
@@ -406,6 +436,16 @@ fn main() -> Result<()> {
                 swarm::print_table(&report);
             }
             anyhow::ensure!(report.lost_or_corrupt_writes == 0 && report.failed == 0, "swarm verification failed");
+        }
+        Cmd::Challenge {repo,base,head,files,timeout,out,strict,command,remember,suite} => {
+            let data = repocortex::challenge::run(&repo,&base,&head,&files,timeout,&command)?;
+            if let Some(path) = out { repocortex::history::save(&path,&data)?; }
+            if let (Some(path), Some(name)) = (remember,suite) {
+                let n = repocortex::challenge::remember(&path, &name, &data)?;
+                eprintln!("Saved {n} observations to {path}");
+            }
+            print(&data);
+            anyhow::ensure!(!strict || data["caught"] == data["experiments"].as_array().unwrap().len(), "One or more omissions survived or were inconclusive");
         }
         Cmd::Pr { repo, base, head, max_commits, snapshot, json, results } => {
             let (first,second)=results.read()?;

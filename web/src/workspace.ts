@@ -86,12 +86,14 @@ function bindHeader() {
     icon("History") + "<span><span class=nav-long>Commit </span>Replay</span>";
   $("exploreLink").innerHTML =
     icon("Orbit") + "<span><span class=nav-long>Graph </span>Explorer</span>";
+  $("labLink").innerHTML = icon("Scan") + "Test lab";
   $("validationLink").innerHTML = icon("FlaskConical") + "Validation";
   $("about").innerHTML = icon("CircleHelp", 14) + "How it works";
   $("counts").textContent =
     `${plural(paths().length, "file")}  ·  ${plural(engine.seed.snapshot.commits.length, "commit")} with indexed files  ·  ${plural(engine.seed.lessons.length + engine.notes.length, "lesson")}`;
 }
 function activeNav(replay: boolean) {
+  $("labLink").classList.remove("current");
   $("validationLink").classList.remove("current");
   $("reviewLink").classList.toggle("current", !replay);
   $("replayLink").classList.toggle("current", replay);
@@ -120,6 +122,32 @@ function route() {
   guide = -1;
   const q = hash();
   caseController?.abort();
+  if (q.has("lab") || (!location.hash && !local && !location.search)) {
+    stopTrace();
+    map?.destroy();
+    map = undefined;
+    bindHeader();
+    caseController = new AbortController();
+    const { signal } = caseController;
+    main.className = "testLab";
+    main.innerHTML =
+      '<div class="load" role="status">Opening test results…</div>';
+    document.title = "RepoCortex · Test lab";
+    for (const link of document.querySelectorAll("nav a"))
+      link.classList.toggle("current", link.id === "labLink");
+    void import("./challenge")
+      .then((mod) => {
+        if (!signal.aborted) return mod.challenge(main, open, signal);
+      })
+      .catch((e) => {
+        if (!signal.aborted)
+          main.innerHTML =
+            '<div class="load" role="alert">' +
+            esc(String(e)) +
+            '<a href="#review">Open change review</a></div>';
+      });
+    return;
+  }
   if (q.has("proof")) {
     stopTrace();
     map?.destroy();
@@ -345,7 +373,7 @@ function inspector() {
       report.warnings
         .map(
           (w) =>
-            `<section class="note"><div class="eyebrow">${esc(w.severity)} · ${w.source === "reviewer" ? "Your lesson" : w.source === "seed" ? "Demo lesson" : w.source === "git-mined" ? "Mined from Git" : "Agent lesson"}</div>${fmt(w.file)}<p>${esc(w.summary)}</p>${(w.commits ?? []).map(commit).join(" ")}${w.source === "reviewer" ? `<button class="plain" data-act="learn" data-path="${esc(w.file)}">History &amp; corrections ${icon("History")}</button>` : ""}</section>`,
+            `<section class="note"><div class="eyebrow">${esc(w.severity)} · ${w.source === "reviewer" ? "Your lesson" : w.source === "seed" ? "Demo lesson" : w.source === "challenge" ? "Test lab" : w.source === "git-mined" ? "Mined from Git" : "Agent lesson"}</div>${fmt(w.file)}<p>${esc(w.summary)}</p>${(w.commits ?? []).map(commit).join(" ")}${w.source === "reviewer" ? `<button class="plain" data-act="learn" data-path="${esc(w.file)}">History &amp; corrections ${icon("History")}</button>` : ""}</section>`,
         )
         .join("") ||
       '<p class="quiet">No active lessons for this change and the partners on its watch list.</p>';
@@ -381,7 +409,7 @@ function detail(c: Candidate) {
   return `<section class="detail"><h3>${esc(short(c.file))}</h3>${fmt(c.file)}
     <div class="facts"><div><b>${c.commits}</b>Joint commits</div><div><b>${c.import_links + c.call_links}</b>Code links</div><div><b>${rank(c.rank)}</b>Model rank</div></div>
     <p>${pair && files.length > 1 ? `Most joint commits with <strong>${esc(short(pair.file))}</strong>. ` : ""}Without Git history, this file ${c.without_history_rank ? "ranks " + rank(c.without_history_rank) : "drops out of the ranking"}.</p>
-    ${warning ? `<button class="warn" data-tab="memory">${icon("BookOpen", 15)}${warning.source === "reviewer" ? "Your lesson" : warning.source === "seed" ? "Demo lesson" : warning.source === "git-mined" ? "Git lesson" : "Agent lesson"} · ${esc(warning.severity)} priority ${icon("ChevronRight", 15)}</button>` : ""}
+    ${warning ? `<button class="warn" data-tab="memory">${icon("BookOpen", 15)}${warning.source === "reviewer" ? "Your lesson" : warning.source === "seed" ? "Demo lesson" : warning.source === "challenge" ? "Test lab" : warning.source === "git-mined" ? "Git lesson" : "Agent lesson"} · ${esc(warning.severity)} priority ${icon("ChevronRight", 15)}</button>` : ""}
     ${pair?.count ? `<button class="traceLink plain" data-act="trace">${icon("History", 15)}Trace ${plural(pair.count, "joint commit")} on map ${icon("ArrowRight", 14)}</button>` : ""}
     <div class="actions"><button data-evidence="${paths().indexOf(c.file)}">${icon("GitCommitHorizontal", 17)}Evidence</button><button data-add="${paths().indexOf(c.file)}">${icon("Plus")}Add to change</button></div></section>`;
 }
@@ -822,7 +850,7 @@ cd /path/to/your/repo
 repocortex snapshot --out review.json</pre>
     <details><summary>Review an entire pull request</summary><p>Use the committed branch and its merge base. This includes callers of edited declarations.</p><pre>repocortex pr --base origin/main --head HEAD --snapshot pr.json</pre><a class="plain" href="./?pr=382#review" target="_blank" rel="noopener">Try Relate PR #382 ${icon("ArrowUpRight", 14)}</a></details>
     <label class="source">${icon("Upload")}Open review.json<input type="file" accept=".json" id="upload"></label><p id="importError" role="alert"></p>
-    <p>Custom snapshots support change review and replay. Graph explorer and the guided demo use the bundled Relate project.</p><a class="plain" href="./">Open relatedb / relate ${icon("ArrowRight")}</a>`,
+    <p>Custom snapshots support change review and replay. Graph explorer and the guided demo use the bundled Relate project.</p><a class="plain" href="./#review">Open relatedb / relate ${icon("ArrowRight")}</a>`,
   );
   const input = $("upload") as HTMLInputElement;
   input.onchange = async () => {
@@ -927,6 +955,10 @@ function action(a: string, b: HTMLElement) {
       openRepo();
       break;
     case "about":
+      if (main.classList.contains("testLab")) {
+        $("labMethod")?.click();
+        break;
+      }
       if (main.classList.contains("proof")) {
         $("explainTest")?.click();
         break;

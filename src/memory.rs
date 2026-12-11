@@ -155,7 +155,8 @@ pub fn record_in_tx(conn: &mut Connection, input: &LessonInput) -> Result<Record
 ///
 /// `source` is `"agent"` (default for every `record_lesson`), `"seed"` (the
 /// hand-written demo memories) or `"git-mined"` (extracted from the
-/// repository's own history by `mine`). Mined lessons also carry the commits
+/// repository's own history by `mine`), or `"challenge"` (test rollbacks).
+/// Mined lessons also carry the commits
 /// they were derived from, so every claim can be checked with `git show`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 pub struct Provenance {

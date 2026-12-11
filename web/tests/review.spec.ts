@@ -4,7 +4,7 @@ test.beforeEach(async ({ page }) => {
   page.on("pageerror", (e) => {
     throw e;
   });
-  await page.goto("./");
+  await page.goto("./#review");
   await expect(page.locator("#summary h2")).toHaveText("5 hidden links");
 });
 test("trace shared commits and rerun with the partner", async ({ page }) => {

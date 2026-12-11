@@ -16,3 +16,4 @@ pub mod seed;
 pub mod setup;
 pub mod swarm;
 pub mod history;
+pub mod challenge;

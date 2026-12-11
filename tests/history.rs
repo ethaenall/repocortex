@@ -124,3 +124,79 @@ fn branch_report_compares_test_cases_without_exporting_messages() {
         .unwrap()
         .contains("private assertion"));
 }
+
+#[cfg(unix)]
+#[test]
+fn challenge_uses_fresh_clones_and_replaces_previous_evidence() {
+    use repocortex::{challenge, db, indexer, review};
+    let tmp = fixture();
+    let root = tmp.path();
+    let before = git(root, &["status", "--porcelain"]);
+    let data_dir = tempfile::tempdir().unwrap();
+    let index = data_dir.path().join("index.rl");
+    let path = index.to_str().unwrap();
+    indexer::index_repo(root, path, &indexer::IndexOptions::default()).unwrap();
+    // An added path and two existing edits. If a run reuses a tree, it fails.
+    let cmd = r#"
+        test ! -e marker || exit 3
+        touch marker
+        status=0
+        failure=""
+        if ! grep -q 'index:' src/api.rs || { test "$0" = extended && ! test -f src/new.rs; }; then
+            status=1
+            failure='<failure>do not export this detail</failure>'
+        fi
+        echo "<testsuite><testcase name='check_api'>$failure</testcase></testsuite>" > "$REPOCORTEX_JUNIT"
+        exit $status
+    "#;
+    for (mode, expected) in [("original", 1), ("extended", 2)] {
+        let data = challenge::run(
+            root,
+            "target",
+            "HEAD",
+            &[],
+            5,
+            &["sh".into(), "-c".into(), cmd.into(), mode.into()],
+        )
+        .unwrap();
+        assert_eq!(data["caught"], expected, "{data}");
+        assert_eq!(data["minimum"], serde_json::json!([0]));
+        assert!(!data.to_string().contains("do not export"));
+        assert_eq!(challenge::remember(path, "unit", &data).unwrap(), 3);
+        let store = db::open(path).unwrap();
+        let mut c = store.connect().unwrap();
+        let result = review::review(&mut c, &["src/new.rs".into()]).unwrap();
+        let warnings: Vec<_> = result["warnings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|w| w["file"] == "src/new.rs" && w["source"] == "challenge")
+            .collect();
+        assert_eq!(warnings.len(), 1);
+        assert_eq!(
+            warnings[0]["severity"],
+            if expected == 1 { "medium" } else { "low" }
+        );
+        assert_eq!(
+            db::scalar_i64(
+                &mut c,
+                "MATCH (l:Lesson)-[:OBSERVED_AT]->(c:Commit) RETURN count(l)"
+            )
+            .unwrap(),
+            expected * 3
+        );
+    }
+    assert_eq!(git(root, &["status", "--porcelain"]), before);
+    assert!(!root.join("marker").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn challenge_does_not_treat_a_crash_as_a_catch() {
+    let tmp = fixture();
+    let result=repocortex::challenge::run(tmp.path(),"target","HEAD",&["src/new.rs".into()],5,
+        &["sh".into(),"-c".into(),"test -f src/new.rs || exit 2; echo '<testsuite><testcase name=\"x\"/></testsuite>' > \"$1\"".into(),"sh".into(),"{junit}".into()]).unwrap();
+    assert_eq!(result["experiments"][0]["status"], "inconclusive");
+    assert_eq!(result["caught"], 0);
+    assert_eq!(result["minimum"], serde_json::json!([]));
+}

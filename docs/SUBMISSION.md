@@ -1,8 +1,12 @@
 # RepoCortex
 
-**What did your coding agent forget to change?**
+**Would your tests catch a change your coding agent forgot?**
 
 ## Why build it?
+
+In a controlled experiment we removed a piece of a real Flask change. A page that just said “Hello” started telling caches to vary the response by cookie. All 162 selected tests passed.
+
+RepoCortex tests a pull request by taking it apart. It rolls back one changed source file at a time, runs your tests twice in fresh clones and connects each missing edit to the checks that detected it in Relate. Save those results and your coding agent can see the gaps on the next review.
 
 Changing the producer of a query plan can leave a decoder in another crate out of sync. The compiler may have no reason to complain. In Relate’s own history, the producer and decoder changed together 13 times without a direct import or call between them.
 
@@ -10,11 +14,13 @@ RepoCortex uses those relationships to suggest what to inspect, show the commits
 
 ## What makes this testable?
 
-Choose **Run a failing test**. We deliberately omitted one file from a real Ky change. Watch the client report nearly 100% with only 12.5% delivered. Follow the failing test through 11 earlier commits. Restore one file in the fixture and rerun the client in the browser.
+Start in **Test lab**. Add the regression test we wrote for that Flask example. Now the tests catch all four controlled rollbacks. Relate supplies the detection paths for an exact minimum set calculation. Two tests were enough. We ran that pair independently to check. Remove either one and watch what gets through. The browser queries recorded results. [Reproduce the experiment or run it on your branch](TEST-LAB.md).
+
+Choose **Run a live Ky test**. We deliberately omitted one file from a real Ky change. Watch the client report nearly 100% with only 12.5% delivered. Follow the failing test through 11 earlier commits. Restore one file in the fixture and rerun the client in the browser.
 
 We also tried 95 controlled omissions across Flask and HTTPX. Thirty produced test failures, 44 still passed and 21 produced setup or execution errors. RepoCortex recovered the omitted file in five guesses for 24 of the 30 failing changes. [Reproduce the experiment](FAILURES.md).
 
-Try **Rewind 27 hours**. We rebuilt the parent graph of Relate PR #382 and asked which files belonged in the review. The model ranked `plan_keys.rs` 58th. The independent Git-only rule flagged it in a list of six. A follow-up touched the file 27 hours later. Both commits and the older evidence are linked. We chose this example retrospectively.
+From **Review**, try **Rewind 27 hours**. We rebuilt the parent graph of Relate PR #382 and asked which files belonged in the review. The model ranked `plan_keys.rs` 58th. The independent Git-only rule flagged it in a list of six. A follow-up touched the file 27 hours later. Both commits and the older evidence are linked. We chose this example retrospectively.
 
 Try **Ranked → Local fit**. RepoCortex hides files in earlier commits and learns which clues recover them. It can adjust to each team's habits without sending their code anywhere.
 
@@ -28,6 +34,6 @@ For your own branch, `repocortex pr` resolves the merge base, inspects edited de
 - **Rust** handles indexing, Git mining, the boosted trees and 24-feature local model, the MCP server, test planner, JUnit parsing via roxmltree, shortest import paths and minimum inspection sets. The same ranking source compiles to WebAssembly with wasm-bindgen.
 - **TypeScript and Vite** power the interface. The map uses SVG, with Canvas in the graph explorer. Lucide supplies icons and Fontsource supplies Geist and Geist Mono. The browser test runs esbuild bundles of [Ky](https://github.com/sindresorhus/ky) and adapts its MIT-licensed download test. Python and pytest run the separate omission experiment. Playwright, Chromium and FFmpeg were used for verification and the edited walkthrough.
 - **Data** comes from the open-source [relatedb/relate](https://github.com/relatedb/relate) project and derived historical graphs for serde-rs/json, pallets/flask, go-chi/chi, sindresorhus/ky, tokio-rs/axum, encode/httpx, sindresorhus/got and spf13/cobra. The [validation notes](VALIDATION.md) link the exact commits and [licenses](../web/public/licenses). The 106 Git-mined lessons and 16 illustrative seed lessons have separate provenance. The simulated notes are not statements from maintainers. Dependencies are listed in [Cargo.lock](../Cargo.lock), [the WebAssembly lockfile](../rank-wasm/Cargo.lock) and [the web lockfile](../web/package-lock.json).
-- **AI assistance** was substantial. Claude Opus generated the original implementation. OpenAI Codex developed the expanded review, replay, memory, PR analysis and historical validation workflows, shared Rust/WebAssembly implementation, visual design, verification, documentation and edited demo. The edited demo uses browser captures, captions, and synthetic narration generated locally with [Kokoro-82M](https://huggingface.co/hexgrad/Kokoro-82M) via [kokoro-onnx](https://github.com/thewh1teagle/kokoro-onnx), using the stock af_heart voice. Runtime inference uses local decision trees, conditional ranking and deterministic feature hashing. No external model, subscription or API key is required.
+- **AI assistance** was substantial. Claude Opus generated the original implementation. OpenAI Codex developed Test lab, the Flask regression test, the expanded review, replay, memory, PR analysis and historical validation workflows, shared Rust/WebAssembly implementation, visual design, verification, documentation and edited demo. The edited demo uses browser captures, captions, and synthetic narration generated locally with [Kokoro-82M](https://huggingface.co/hexgrad/Kokoro-82M) via [kokoro-onnx](https://github.com/thewh1teagle/kokoro-onnx), using the stock af_heart voice. Runtime inference uses local decision trees, conditional ranking and deterministic feature hashing. No external model, subscription or API key is required.
 
 [Setup and verification](../README.md) · [Demo video](RepoCortex-demo.mp4) · [Detailed data flow](WORKSPACE.md)
