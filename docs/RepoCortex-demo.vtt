@@ -1,91 +1,84 @@
 WEBVTT
 
-00:00:00.210 --> 00:00:04.519
-One hundred and sixty two tests passed. A piece of the
-change was missing.
+00:00:00.210 --> 00:00:04.010
+Ninety five assertions passed. This regression shipped
+anyway.
 
-00:00:05.010 --> 00:00:11.465
-We took a real Flask commit and rolled back four
-files, one at a time. Only the template change slipped
-through.
+00:00:04.510 --> 00:00:10.108
+In twenty nineteen, a release of camel case quietly
+changed how it handled numbers in names.
 
-00:00:11.910 --> 00:00:17.666
-A page that just says hello suddenly tells caches to
-vary by cookie. So we wrote a test for that.
+00:00:10.610 --> 00:00:15.727
+What could we have caught on release day? RepoCortex
+takes examples from the existing tests.
 
-00:00:18.110 --> 00:00:23.388
-Now every rollback triggers a failure. Do we need all
-these tests to catch those four mistakes?
+00:00:16.210 --> 00:00:23.471
+Relate finds character pairs those examples never put
+together. A digit followed by a capital letter is one
+gap.
 
-00:00:23.810 --> 00:00:29.268
-Relate connects each rollback to the tests that caught
-it. RepoCortex finds the smallest set.
+00:00:23.910 --> 00:00:29.828
+Take the six from one test and the capital F from
+another. The new version turns that F lowercase.
 
-00:00:29.710 --> 00:00:33.640
-Just two. We ran them separately, twice, and they
-still caught all four.
+00:00:30.310 --> 00:00:36.871
+RepoCortex writes a regression test. The command line
+runs it twice on both revisions, in fresh clones.
 
-00:00:34.110 --> 00:00:36.789
-Take either one away, and a mistake gets through.
+00:00:37.310 --> 00:00:43.381
+Only now do we load the upstream fix, committed about
+fifty hours later. The capital F comes back.
 
-00:00:37.210 --> 00:00:43.025
-Try it on your branch. Save the results in Relate, and
-the next agent can see what your tests missed.
+00:00:43.810 --> 00:00:50.478
+Now replace six with a question mark. That difference
+stayed. A developer still decides which behavior is
+right.
 
-00:00:43.510 --> 00:00:45.545
-What if you already have a failing test?
+00:00:50.910 --> 00:00:56.972
+Run this on your own JavaScript module. Save the
+evidence in Relate for your next agent review.
 
-00:00:46.610 --> 00:00:50.700
-This download says it's done. Only one eighth of the
-data has arrived.
+00:00:57.410 --> 00:01:04.204
+What about a whole pull request? We deliberately
+rolled back four files in Flask, one at a time. One
+slipped through.
 
-00:00:51.210 --> 00:00:58.143
-Imports ranked the missing file nineteenth. Our local
-model ranked it third. Add the failing test, and it
-jumps to first.
+00:01:04.710 --> 00:01:11.772
+We wrote one extra test by hand. A simple hello page
+shouldn't vary by cookie. Now the tests catch all
+four.
 
-00:00:58.610 --> 00:01:02.963
-Relate found eleven earlier commits connecting that
-test to the same file.
+00:01:12.210 --> 00:01:18.826
+The graph tells us which tests detected each rollback.
+We found a pair and ran it separately. All four still
+caught.
 
-00:01:03.410 --> 00:01:07.425
-Restore just that file. Both tests pass, right here in
-your browser.
-
-00:01:07.910 --> 00:01:11.043
+00:01:19.310 --> 00:01:22.443
 Now take your agent's next change. What might it
 forget?
 
-00:01:11.510 --> 00:01:15.318
+00:01:22.910 --> 00:01:26.718
 In Relate's own codebase, forty seven files import
 this one.
 
-00:01:15.810 --> 00:01:18.745
+00:01:27.210 --> 00:01:30.145
 Turn on Git history, and five more files light up.
 
-00:01:19.210 --> 00:01:23.806
+00:01:30.610 --> 00:01:35.206
 Scrub through those commits. Each dot lights up when
 its file actually changed.
 
-00:01:24.310 --> 00:01:30.123
-This decoder changed alongside the producer thirteen
-times. No direct code link explains it.
-
-00:01:30.610 --> 00:01:37.683
+00:01:35.710 --> 00:01:42.783
 We froze the algorithm, then tested it on four fresh
 projects. Every change gets its own historical graph.
 
-00:01:38.110 --> 00:01:45.343
+00:01:43.210 --> 00:01:50.443
 Give it five guesses, and the local model finds two
 hundred and forty seven files. Imports find one
 hundred and nineteen.
 
-00:01:45.810 --> 00:01:50.057
-And here are the cases where learning from this
-project made the prediction worse.
-
-00:01:50.510 --> 00:01:53.758
+00:01:50.910 --> 00:01:54.158
 Send your agent a review backed by exact commit IDs.
 
-00:01:54.210 --> 00:01:57.363
+00:01:54.610 --> 00:01:57.763
 RepoCortex. Find what your agent left behind.

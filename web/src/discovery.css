@@ -1,0 +1,491 @@
+.discovery #introLab {
+  grid-template-columns: 1.23fr 1fr;
+}
+.discovery #introLab p {
+  max-width: 53ch;
+}
+.discoveryGrid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.5fr) minmax(375px, 1fr);
+  gap: clamp(22px, 3.5vw, 55px);
+}
+.lineage {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  gap: 16px;
+}
+.lineage h2 {
+  font-size: 20px;
+  letter-spacing: -0.03em;
+}
+#showSuite {
+  background: #11302b;
+  border: 1px solid #235245;
+  border-radius: 30px;
+  min-height: 32px;
+}
+.flow {
+  background:
+    radial-gradient(ellipse 50% 60% at center, #13444475, transparent),
+    radial-gradient(#263c48 0.85px, transparent 1px) 0 0/16px 16px,
+    #0a1119;
+  border-radius: 15px;
+  box-shadow: 0 0 0 1px #20333c;
+  display: grid;
+  align-content: center;
+  flex: 1;
+  padding: 22px 0;
+  min-height: 340px;
+}
+.seedPair,
+.versions {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  justify-items: center;
+}
+.seedPair > a,
+.versions > div,
+.customSeed {
+  width: 86%;
+  background: #111c26;
+  display: grid;
+  gap: 7px;
+  padding: 13px 10px;
+  text-align: center;
+  border: 1px solid #31404d;
+  border-radius: 9px;
+}
+.seedPair > a:hover {
+  border-color: var(--mint);
+}
+.seedPair a > svg {
+  display: none;
+}
+.seedPair span,
+.versions span {
+  font: 12px var(--mono);
+  color: var(--soft);
+}
+.seedPair code {
+  font: 500 19px var(--mono);
+}
+.seedPair mark {
+  background: #19483e;
+  color: var(--mint);
+  border-radius: 3px;
+  padding: 0 2px;
+}
+.customSeed {
+  grid-column: 1/-1;
+  justify-content: center;
+  color: var(--soft);
+}
+.funnel {
+  width: 100%;
+  height: clamp(36px, 5.4vh, 58px);
+  display: block;
+  fill: var(--mint);
+}
+.funnel path {
+  stroke: #50cbb0;
+  stroke-width: 1.6;
+  fill: none;
+  vector-effect: non-scaling-stroke;
+}
+.funnel.fork {
+  transform: scaleY(-1);
+}
+.fork path {
+  stroke: #7091ac;
+}
+.userProbe {
+  justify-self: center;
+  font: 500 17px var(--mono);
+  color: #b8c8d4;
+  display: flex;
+  align-items: center;
+  max-width: 95%;
+  padding: 8px 16px;
+  border: 1px solid #4dbaa0;
+  border-radius: 12px;
+  background: #0f2524;
+  box-shadow: 0 0 32px #3cf9ce12;
+  cursor: text;
+}
+.userProbe input {
+  min-width: 0;
+  max-width: 42vw;
+  background: #10211f;
+  border: none;
+  border-bottom: 1px dashed #6ae4c2;
+  margin: 0 5px;
+  padding: 0 4px;
+  font: 620 25px var(--mono);
+  color: var(--mint);
+  text-align: center;
+  letter-spacing: -0.04em;
+}
+.versions strong {
+  font: 560 clamp(23px, 2.3vw, 32px) var(--mono);
+  letter-spacing: -0.07em;
+  color: var(--mint);
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+.versions a:hover,
+.labFoot span a:hover {
+  color: var(--mint);
+}
+.versions .delta {
+  border-color: #825336;
+  background: #251c18;
+}
+.delta strong {
+  color: var(--orange);
+}
+#probePicker,
+.autoTest > div,
+.answerLine {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+#probePicker {
+  color: var(--soft);
+  font-size: 13px;
+  flex-wrap: wrap;
+}
+#probePicker button {
+  font: 500 14px var(--mono);
+  border-color: #36424e;
+}
+#probePicker button:hover {
+  background: var(--card);
+}
+#probePicker button[aria-pressed="true"] {
+  color: var(--mint);
+  border-color: #338271;
+  background: #16332f;
+}
+#probePicker #pickMore {
+  font-weight: 500;
+  font-family: inherit;
+  font-size: 13px;
+  margin-left: auto;
+  border-color: transparent;
+  padding: 0 4px;
+}
+#finding {
+  border-radius: 16px;
+  box-shadow:
+    inset 0 0 0 1px #2b3640,
+    0 18px 48px #05080c55;
+  background: linear-gradient(145deg, #19232e, #10151c 70%);
+  padding: clamp(20px, 2vw, 30px);
+  display: flex;
+  flex-direction: column;
+  gap: 13px;
+  min-width: 0;
+}
+#finding .eyebrow:not(.ok),
+.answerLine.warnValue {
+  color: var(--orange);
+}
+#finding h2 {
+  font-size: clamp(23px, 2.1vw, 29px);
+}
+#finding p {
+  font-size: 15px;
+}
+.autoTest {
+  border-radius: 10px;
+  background: #0a1017;
+  border: 1px solid #2e3946;
+  padding: 5px 15px 12px;
+  margin-top: 5px;
+}
+.autoTest > div {
+  justify-content: space-between;
+  font-size: 12px;
+  color: var(--soft);
+}
+#saveTest {
+  font: 12px var(--mono);
+  padding: 0 4px;
+}
+.autoTest pre {
+  font: 14px/1.6 var(--mono);
+  margin: 3px 0 13px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.autoTest pre span {
+  color: #93c8ff;
+}
+.autoTest pre b {
+  color: #ffbc85;
+  font-weight: 520;
+}
+.autoTest .statusPair {
+  justify-content: flex-start;
+  border-top: 1px solid var(--line);
+  padding-top: 12px;
+  gap: 22px;
+}
+.statusPair span {
+  display: flex;
+  align-items: center;
+  color: var(--mint);
+  gap: 5px;
+}
+.statusPair .fails {
+  color: var(--fail);
+}
+#followFix {
+  margin-top: auto;
+  min-height: 44px;
+}
+#laterResult:empty {
+  display: none;
+}
+.answerLine {
+  color: var(--mint);
+  font-size: 13px;
+  flex-wrap: wrap;
+}
+.answerLine b {
+  font: 550 16px var(--mono);
+  overflow-wrap: anywhere;
+}
+#finding #laterResult p {
+  font-size: 13px;
+  margin-top: 5px;
+}
+.allExamples {
+  display: flex;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+.allExamples button {
+  font: 12px var(--mono);
+  border: 1px solid #2c3845;
+  padding: 0 8px;
+  white-space: pre;
+}
+.allExamples .drift,
+.kindGrid .drift {
+  background: #432d20;
+  color: var(--orange);
+}
+.allExamples button:hover {
+  border-color: var(--mint);
+}
+.kindGrid {
+  display: grid;
+  grid-template-columns: 70px repeat(6, 1fr);
+  gap: 4px;
+  font: 12px var(--mono);
+  margin: 20px auto;
+  max-width: 480px;
+}
+.kindGrid span {
+  writing-mode: vertical-rl;
+  justify-self: center;
+}
+.kindGrid b {
+  align-self: center;
+  font-size: 11px;
+}
+.kindGrid i {
+  padding: 8px 0;
+  text-align: center;
+  border-radius: 5px;
+  background: #112d2a;
+  color: var(--mint);
+  font-style: normal;
+}
+.kindGrid .gap {
+  background: var(--card);
+  color: var(--dim);
+}
+@media (min-width: 961px) and (max-height: 805px) {
+  .discovery #introLab {
+    margin: 12px 0 20px;
+  }
+  .discovery #introLab h1 {
+    font-size: 38px;
+  }
+  .discovery #introLab p {
+    font-size: 15px;
+  }
+  #finding {
+    padding: 18px 20px;
+    gap: 8px;
+  }
+  .lineage {
+    gap: 10px;
+  }
+  .flow {
+    min-height: 292px;
+    padding: 14px 0;
+  }
+  .funnel {
+    height: 31px;
+  }
+  .versions > div,
+  .seedPair > a {
+    padding: 10px;
+  }
+  .discovery .labFoot {
+    margin-top: 16px;
+  }
+}
+@media (max-width: 960px) {
+  .discoveryGrid {
+    grid-template-columns: 1fr;
+  }
+  .discovery #introLab p {
+    max-width: 65ch;
+  }
+  .discovery .labFoot div {
+    justify-content: space-between;
+  }
+}
+@media (max-width: 620px) {
+  .lineage {
+    gap: 9px;
+  }
+  .lineage h2 {
+    font-size: 16px;
+    max-width: 55%;
+  }
+  #showSuite {
+    font-size: 12px;
+    padding: 0 8px;
+    gap: 5px;
+  }
+  .flow {
+    min-height: 255px;
+    padding: 14px 0;
+  }
+  .seedPair code {
+    font-size: 14px;
+  }
+  .seedPair > a,
+  .versions > div {
+    width: 91%;
+    padding: 10px 2px;
+  }
+  .seedPair span,
+  .versions span {
+    font-size: 10px;
+  }
+  .funnel {
+    height: 27px;
+  }
+  .userProbe {
+    font-size: 14px;
+    padding: 7px 12px;
+  }
+  .userProbe input {
+    font-size: 20px;
+  }
+  #probePicker {
+    gap: 6px;
+    font-size: 12px;
+  }
+  #probePicker #pickMore {
+    font-size: 11px;
+    gap: 2px;
+  }
+  #probePicker button {
+    padding: 0 9px;
+  }
+  .discoveryGrid {
+    gap: 15px;
+  }
+  #finding {
+    padding: 18px;
+    gap: 10px;
+  }
+  #finding p {
+    font-size: 14px;
+  }
+  .labTools > div:has(#toWitness) {
+    flex-wrap: wrap;
+  }
+  .versions a svg {
+    display: none;
+  }
+}
+@media (max-width: 380px) {
+  #probePicker > span {
+    display: none;
+  }
+  .seedPair code {
+    font-size: 13px;
+  }
+  .userProbe input {
+    max-width: 36vw;
+  }
+}
+.discovery .autoTest pre {
+  padding: 0;
+  border: none;
+  background: transparent;
+}
+.discovery .labFoot {
+  margin-top: 18px;
+}
+.discovery .labFoot button {
+  padding: 0;
+  font-size: 12px;
+  color: var(--soft);
+}
+.discovery #introLab {
+  margin: clamp(14px, 2.6vh, 32px) 0 clamp(16px, 3.1vh, 36px);
+}
+.discovery .labFoot button:hover {
+  color: var(--mint);
+}
+.releaseTable > div {
+  display: grid;
+  grid-template-columns: 2fr 1fr 1fr 1fr;
+  align-items: center;
+  gap: 7px;
+  padding: 8px 0;
+  font: 12px var(--mono);
+  text-align: right;
+  border-bottom: 1px solid var(--line);
+}
+.releaseTable a,
+.releaseTable b:first-child {
+  text-align: left;
+  justify-content: flex-start;
+  overflow-wrap: anywhere;
+}
+.releaseTable a:hover {
+  color: var(--mint);
+}
+.releaseTable strong {
+  color: var(--orange);
+}
+@media (max-width: 600px) {
+  .releaseTable > div {
+    font-size: 10px;
+  }
+  .labTools #toWitness {
+    font-size: 12px;
+  }
+  .labTools > div:has(#toWitness) {
+    gap: 4px;
+    flex-wrap: wrap;
+  }
+  .discovery #introLab {
+    margin-top: 12px;
+  }
+  .discovery #introLab h1 {
+    font-size: clamp(24px, 7.3vw, 32px);
+  }
+}

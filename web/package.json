@@ -9,7 +9,9 @@
     "preview": "vite preview",
     "test:embed": "node --experimental-strip-types scripts/embed.parity.ts",
     "test:browser": "playwright test",
-    "test:ranker": "node scripts/ranker.parity.mjs"
+    "test:ranker": "node scripts/ranker.parity.mjs",
+    "witness": "node --experimental-strip-types scripts/witness.mjs",
+    "test:witness": "node --experimental-strip-types --test scripts/witness.test.mjs"
   },
   "dependencies": {
     "@fontsource-variable/geist": "^5.3.1",

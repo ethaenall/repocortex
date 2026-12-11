@@ -1,0 +1,126 @@
+{
+  "format": "repocortex.witness.v1",
+  "base": "1f43e8afa9a92f94ddf61bf69a28b29c1ed44aa7",
+  "head": "bba938e76f8208ebbf851b0a519f6466d40ecd14",
+  "check": "81cc16a0c72aba836976ab226167a140c27d7897",
+  "module": "index.js",
+  "export": "default",
+  "tests": "test.js",
+  "callee": "camelCase",
+  "examples": 41,
+  "kinds": [
+    "digit",
+    "lowercase",
+    "separator",
+    "space",
+    "symbol",
+    "uppercase"
+  ],
+  "gaps": [
+    {
+      "left": "digit",
+      "right": "lowercase"
+    },
+    {
+      "left": "digit",
+      "right": "separator"
+    },
+    {
+      "left": "digit",
+      "right": "space"
+    },
+    {
+      "left": "digit",
+      "right": "uppercase"
+    },
+    {
+      "left": "separator",
+      "right": "digit"
+    },
+    {
+      "left": "separator",
+      "right": "symbol"
+    },
+    {
+      "left": "space",
+      "right": "digit"
+    },
+    {
+      "left": "space",
+      "right": "symbol"
+    },
+    {
+      "left": "space",
+      "right": "uppercase"
+    },
+    {
+      "left": "symbol",
+      "right": "digit"
+    },
+    {
+      "left": "symbol",
+      "right": "separator"
+    },
+    {
+      "left": "symbol",
+      "right": "space"
+    },
+    {
+      "left": "symbol",
+      "right": "uppercase"
+    },
+    {
+      "left": "uppercase",
+      "right": "digit"
+    },
+    {
+      "left": "uppercase",
+      "right": "space"
+    }
+  ],
+  "probes": 194,
+  "excluded": 0,
+  "changed": 77,
+  "cases": [
+    {
+      "input": "6F",
+      "left": "digit",
+      "right": "uppercase",
+      "from": {
+        "value": "mGridCol6@md",
+        "line": 50
+      },
+      "to": {
+        "value": "FOO-BAR",
+        "line": 11
+      },
+      "before": "6F",
+      "after": "6f",
+      "file": "regression-digit-uppercase.test.mjs",
+      "check": {
+        "value": "6F"
+      },
+      "restored": true
+    },
+    {
+      "input": "?F",
+      "left": "symbol",
+      "right": "uppercase",
+      "from": {
+        "value": "foo bar?",
+        "line": 42
+      },
+      "to": {
+        "value": "FOO-BAR",
+        "line": 11
+      },
+      "before": "?F",
+      "after": "?f",
+      "file": "regression-symbol-uppercase.test.mjs",
+      "check": {
+        "value": "?f"
+      },
+      "restored": false
+    }
+  ]
+}

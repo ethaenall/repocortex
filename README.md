@@ -1,12 +1,12 @@
 # RepoCortex
 
-**162 tests passed with a piece of a Flask change missing. Would your tests notice?**
+**95 assertions passed. A regression shipped. Can we write the missing test from the examples that were already there?**
 
-RepoCortex rolls back one file at a time in fresh Git clones and runs your tests. It uses [Relate](https://github.com/relatedb/relate) to connect each missing edit to the checks that caught it. It can show your coding agent what slipped through on its next review.
+RepoCortex uses [Relate](https://github.com/relatedb/relate) to find combinations that tests leave out, generates a runnable regression test and compares real revisions. Your next coding agent can retrieve that evidence before editing the same file.
 
-[Watch the narrated demo](docs/RepoCortex-demo.mp4) · [Run Test lab on your branch](docs/TEST-LAB.md) · [Check 982 cross-project trials](docs/VALIDATION.md) · [Inspect the store](data/relate-repo.rl) · [Connect an agent](#mcp-plug-it-into-claude-code-or-any-mcp-host)
+[Watch the 118-second demo](docs/RepoCortex-demo.mp4) · [Generate a test](docs/WITNESS.md) · [Challenge a change](docs/TEST-LAB.md) · [Check 982 trials](docs/VALIDATION.md) · [Connect an agent](#mcp-plug-it-into-claude-code-or-any-mcp-host)
 
-![A matrix of recorded Flask results. All 162 checks stayed green when the template change was removed.](docs/img/test-lab.png)
+![RepoCortex combines characters from two existing test cases, runs both versions and offers a generated Node test.](docs/img/discovery.png)
 
 ## Try it in a minute
 
@@ -20,7 +20,17 @@ npm run dev
 
 Open the printed address. No database installation, API key or hosted model is needed. The exported data and Rust WebAssembly module are checked in.
 
-**Start in Test lab.** We deliberately rolled back each of four source files in [a Flask commit](https://github.com/pallets/flask/commit/c17f379390731543eea33a570a47bd4ef76a54fa). With the old template code, a plain “Hello” page told caches to vary the response by cookie. All 162 selected checks still passed.
+**Start in Test lab.** Your browser runs the original JavaScript from [camelcase 5.3.0](https://github.com/sindresorhus/camelcase/releases/tag/v5.3.0). All 95 assertions in its test file pass. Yet a field named `account2Id` became `account2id`.
+
+1. Open **Explore the graph**. None of the 41 direct single-string calls pairs a digit with an uppercase letter. Relate finds the unused transition and supplies a `6` from line 50 and an `F` from line 11. The old version returns `6F`. The release returns `6f`.
+2. Choose **Test the upstream fix**. Only now does the browser load the actual fix committed about 50 hours later. It returns `6F`. Choose **?F** to see a second difference the fix left alone. A developer still decides which behavior to keep.
+3. Download the Node test or type your own example. [Run the CLI](docs/WITNESS.md) to generate tests on a trusted JavaScript project and verify them in fresh Git clones. We selected this example retrospectively. [All 17 release comparisons](web/fixtures/witness-history.json) include the runs that found no qualifying changes.
+
+## Would the tests catch an incomplete pull request?
+
+![A matrix of recorded Flask results. All 162 checks stayed green when the template change was removed.](docs/img/test-lab.png)
+
+**Select Test Flask rollbacks.** We deliberately rolled back each of four source files in [a Flask commit](https://github.com/pallets/flask/commit/c17f379390731543eea33a570a47bd4ef76a54fa). With the old template code, a plain “Hello” page told caches to vary the response by cookie. All 162 selected checks still passed.
 
 1. Choose **Add the missing test**. We wrote a regression test for the unexpected header. It passes on the complete change and fails on the rollback.
 2. Choose **Find the smallest set**. Two tests caught all four omissions. We ran that pair separately twice on each version. Remove either check to see which change slips through.

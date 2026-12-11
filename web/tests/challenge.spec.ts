@@ -7,7 +7,7 @@ for (const width of [1440, 390, 320]) {
       throw e;
     });
     await page.setViewportSize({ width, height: 820 });
-    await page.goto("./");
+    await page.goto("./#lab");
     await expect(page.locator("#scoreLab")).toHaveText("3 / 4 caught");
     await expect(page.locator(".pixels i")).toHaveCount(648);
     await expect(page.locator(".missed")).toContainText("templating.py");
@@ -44,6 +44,7 @@ for (const width of [1440, 390, 320]) {
     await page.click("#reviewLink");
     await expect(page.locator("#summary h2")).toHaveText("5 hidden links");
     await page.click("#labLink");
+    await page.click("#toFlask");
     await expect(page.locator("#scoreLab")).toHaveText("3 / 4 caught");
   });
 }

@@ -17,3 +17,4 @@ pub mod setup;
 pub mod swarm;
 pub mod history;
 pub mod challenge;
+pub mod witness;

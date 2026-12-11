@@ -118,6 +118,12 @@ enum Cmd {
         #[arg(long)]
         json: bool,
     },
+    /// Save a trusted witness report for later reviews without executing code.
+    RememberTests {
+        #[arg(long)]
+        db: String,
+        report: PathBuf,
+    },
     /// Test the tests. Roll back one changed source at a time in fresh clones.
     Challenge {
         #[arg(default_value = ".")]
@@ -436,6 +442,9 @@ fn main() -> Result<()> {
                 swarm::print_table(&report);
             }
             anyhow::ensure!(report.lost_or_corrupt_writes == 0 && report.failed == 0, "swarm verification failed");
+        }
+        Cmd::RememberTests {db, report} => {
+            print(&repocortex::witness::remember(&db, &report)?);
         }
         Cmd::Challenge {repo,base,head,files,timeout,out,strict,command,remember,suite} => {
             let data = repocortex::challenge::run(&repo,&base,&head,&files,timeout,&command)?;

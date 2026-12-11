@@ -200,3 +200,39 @@ fn challenge_does_not_treat_a_crash_as_a_catch() {
     assert_eq!(result["caught"], 0);
     assert_eq!(result["minimum"], serde_json::json!([]));
 }
+
+#[test]
+fn test_receipts_link_to_the_right_commit_and_test_or_roll_back() {
+    use repocortex::{db, indexer, witness};
+    use serde_json::json;
+    let repo = fixture();
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("observations.rl");
+    let db = path.to_str().unwrap();
+    indexer::index_repo(repo.path(), db, &indexer::IndexOptions::default()).unwrap();
+    let file = tmp.path().join("report.json");
+    let mut data = json!({
+        "format":"repocortex.witness.v1","head":git(repo.path(),&["rev-parse","HEAD"]),
+        "base":git(repo.path(),&["rev-parse","HEAD^"]),
+        "module":"src/new.rs","tests":"missing","export":"default",
+        "cases":[{"input":"6F","before":"6F","after":"6f","from":{"line":2,"value":"abc6"},"to":{"line":1,"value":"Foo"}}]
+    });
+    fs::write(&file, data.to_string()).unwrap();
+    assert!(witness::remember(db, &file).is_err());
+    data["tests"] = json!("src/api.rs");
+    fs::write(&file, data.to_string()).unwrap();
+    for _ in 0..2 {
+        assert_eq!(witness::remember(db, &file).unwrap()["recorded"], 1);
+    }
+    let store = db::open(db).unwrap();
+    let mut c = store.connect().unwrap();
+    assert_eq!(
+        db::scalar_i64(
+            &mut c,
+            "MATCH (l:Lesson {source:'witness'}) RETURN count(l)"
+        )
+        .unwrap(),
+        2
+    );
+    assert_eq!(db::scalar_i64(&mut c,"MATCH (:Commit)<-[:OBSERVED_AT]-(l:Lesson)-[:DERIVED_FROM]->(:File {path:'src/api.rs'}) WHERE l.closedAt IS NULL RETURN count(l)").unwrap(),1);
+}

@@ -189,7 +189,7 @@ export async function challenge(
   signal.addEventListener("abort", () => graph.close(), { once: true });
   main.innerHTML = `<div class="labBody">
     <div class="labTools"><div class="eyebrow" id="sourceLab"></div>
-    <div><button class="plain" id="labMethod">${icon("CodeXml")} View Cypher</button><button class="outline" id="customLab">${icon("Upload", 15)} Try your repo</button></div></div>
+    <div><a id="toWitness" class="plain" href="#witness">${icon("ArrowRight",14)} Find a regression</a><button class="plain" id="labMethod">${icon("CodeXml")} View Cypher</button><button class="outline" id="customLab">${icon("Upload", 15)} Try your repo</button></div></div>
     <div id="introLab"></div>
     <div class="labGrid">
     <section><div class="labStrip"><h2>Rollback results</h2><div class="toggle" id="labModes"></div></div>

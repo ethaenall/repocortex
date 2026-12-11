@@ -86,6 +86,7 @@ function bindHeader() {
     icon("History") + "<span><span class=nav-long>Commit </span>Replay</span>";
   $("exploreLink").innerHTML =
     icon("Orbit") + "<span><span class=nav-long>Graph </span>Explorer</span>";
+  $("labLink").setAttribute("href", "#witness");
   $("labLink").innerHTML = icon("Scan") + "Test lab";
   $("validationLink").innerHTML = icon("FlaskConical") + "Validation";
   $("about").innerHTML = icon("CircleHelp", 14) + "How it works";
@@ -122,7 +123,9 @@ function route() {
   guide = -1;
   const q = hash();
   caseController?.abort();
-  if (q.has("lab") || (!location.hash && !local && !location.search)) {
+  const witness =
+    q.has("witness") || (!location.hash && !local && !location.search);
+  if (q.has("lab") || witness) {
     stopTrace();
     map?.destroy();
     map = undefined;
@@ -135,9 +138,12 @@ function route() {
     document.title = "RepoCortex · Test lab";
     for (const link of document.querySelectorAll("nav a"))
       link.classList.toggle("current", link.id === "labLink");
-    void import("./challenge")
-      .then((mod) => {
-        if (!signal.aborted) return mod.challenge(main, open, signal);
+    const load = witness
+      ? import("./discovery").then((mod) => mod.discovery)
+      : import("./challenge").then((mod) => mod.challenge);
+    void load
+      .then((show) => {
+        if (!signal.aborted) return show(main, open, signal);
       })
       .catch((e) => {
         if (!signal.aborted)
@@ -373,7 +379,7 @@ function inspector() {
       report.warnings
         .map(
           (w) =>
-            `<section class="note"><div class="eyebrow">${esc(w.severity)} · ${w.source === "reviewer" ? "Your lesson" : w.source === "seed" ? "Demo lesson" : w.source === "challenge" ? "Test lab" : w.source === "git-mined" ? "Mined from Git" : "Agent lesson"}</div>${fmt(w.file)}<p>${esc(w.summary)}</p>${(w.commits ?? []).map(commit).join(" ")}${w.source === "reviewer" ? `<button class="plain" data-act="learn" data-path="${esc(w.file)}">History &amp; corrections ${icon("History")}</button>` : ""}</section>`,
+            `<section class="note"><div class="eyebrow">${esc(w.severity)} · ${w.source === "reviewer" ? "Your lesson" : w.source === "seed" ? "Demo lesson" : w.source === "witness" ? "Generated test" : w.source === "challenge" ? "Test lab" : w.source === "git-mined" ? "Mined from Git" : "Agent lesson"}</div>${fmt(w.file)}<p>${esc(w.summary)}</p>${(w.commits ?? []).map(commit).join(" ")}${w.source === "reviewer" ? `<button class="plain" data-act="learn" data-path="${esc(w.file)}">History &amp; corrections ${icon("History")}</button>` : ""}</section>`,
         )
         .join("") ||
       '<p class="quiet">No active lessons for this change and the partners on its watch list.</p>';
@@ -409,7 +415,7 @@ function detail(c: Candidate) {
   return `<section class="detail"><h3>${esc(short(c.file))}</h3>${fmt(c.file)}
     <div class="facts"><div><b>${c.commits}</b>Joint commits</div><div><b>${c.import_links + c.call_links}</b>Code links</div><div><b>${rank(c.rank)}</b>Model rank</div></div>
     <p>${pair && files.length > 1 ? `Most joint commits with <strong>${esc(short(pair.file))}</strong>. ` : ""}Without Git history, this file ${c.without_history_rank ? "ranks " + rank(c.without_history_rank) : "drops out of the ranking"}.</p>
-    ${warning ? `<button class="warn" data-tab="memory">${icon("BookOpen", 15)}${warning.source === "reviewer" ? "Your lesson" : warning.source === "seed" ? "Demo lesson" : warning.source === "challenge" ? "Test lab" : warning.source === "git-mined" ? "Git lesson" : "Agent lesson"} · ${esc(warning.severity)} priority ${icon("ChevronRight", 15)}</button>` : ""}
+    ${warning ? `<button class="warn" data-tab="memory">${icon("BookOpen", 15)}${warning.source === "reviewer" ? "Your lesson" : warning.source === "seed" ? "Demo lesson" : warning.source === "witness" ? "Generated test" : warning.source === "challenge" ? "Test lab" : warning.source === "git-mined" ? "Git lesson" : "Agent lesson"} · ${esc(warning.severity)} priority ${icon("ChevronRight", 15)}</button>` : ""}
     ${pair?.count ? `<button class="traceLink plain" data-act="trace">${icon("History", 15)}Trace ${plural(pair.count, "joint commit")} on map ${icon("ArrowRight", 14)}</button>` : ""}
     <div class="actions"><button data-evidence="${paths().indexOf(c.file)}">${icon("GitCommitHorizontal", 17)}Evidence</button><button data-add="${paths().indexOf(c.file)}">${icon("Plus")}Add to change</button></div></section>`;
 }
