@@ -202,9 +202,12 @@ enum Query {
         /// Skip the newest N eligible commits (e.g. 60 = the tuning window)
         #[arg(long, default_value_t = 0)]
         skip: usize,
-        /// Refit the ranker weights on the fit windows (commits 61-300 from newest) instead
+        /// Refit the rankers on the fit windows (commits 61-300 from newest) instead
         #[arg(long)]
         fit: bool,
+        /// With --fit: write the boosted model here (the shipped one is src/review/ranker_model.json)
+        #[arg(long, requires = "fit")]
+        model_out: Option<String>,
     },
 }
 
@@ -302,7 +305,7 @@ fn main() -> Result<()> {
                     let files = if files.is_empty() { git_changed(&repo, git.as_deref())? } else { files };
                     review::review(&mut c, &files)?
                 }
-                Query::Backtest { commits, k, skip, fit } => if fit { review::fit(&mut c, commits, 1e-2)? } else { review::backtest(&mut c, commits, k, skip)? },
+                Query::Backtest { commits, k, skip, fit, model_out } => if fit { review::fit(&mut c, commits, 1e-2, model_out.as_deref())? } else { review::backtest(&mut c, commits, k, skip)? },
                 Query::Cypher { statement } => {
                     let t = std::time::Instant::now();
                     let rows = db::rows(&mut c, &statement, Default::default())?;

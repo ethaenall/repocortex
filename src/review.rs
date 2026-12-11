@@ -3,17 +3,20 @@
 //! `review` answers the question a reviewer (or an agent before it commits)
 //! actually has: *given the files I touched, what did I forget?* Every file
 //! that git history, the import/call graph or the file's name ties to the
-//! change set is scored by a small learned ranker ([`WEIGHTS`] over
-//! [`FEATURES`]); hidden partners (git says they change together, but no
-//! import or call links them) are flagged, and every active agent warning on
-//! the change set or its suggestions is attached.
+//! change set gets the [`FEATURES`] vector and is scored by a small boosted
+//! ranker ([`model`], LambdaRank trees in [`boost`]); hidden partners (git says
+//! they change together, but no import or call links them) are flagged, and
+//! every active agent warning on the change set or its suggestions is attached.
+//! The linear v2 ranker ([`WEIGHTS`]) is kept as a baseline.
 //!
 //! `backtest` measures how often that works on real history, without peeking:
 //! for each of the last N commits it rebuilds co-change statistics from the
 //! commits *before* it, hides one file of the commit, and checks where the
-//! hidden file lands in the ranking built from the rest. The ranker's weights
-//! were fitted (`backtest --fit`) on four older windows and frozen; the newest
-//! window was never used to choose features or weights. See `docs/RANKING.md`.
+//! hidden file lands in the ranking built from the rest. It also reports the
+//! ceiling: which trials history could know anything about at all. Both
+//! rankers were fitted (`backtest --fit`) on four older windows and frozen; the
+//! newest window was never used to choose features, parameters or weights.
+//! See `docs/RANKING.md`.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::time::Instant;
@@ -25,9 +28,21 @@ use serde_json::{json, Value as Json};
 use crate::db::{self, list, params, s};
 use crate::indexer::git::{MAX_FILES_PER_COMMIT, MIN_CONFIDENCE, MIN_COUNT};
 
+pub mod boost;
+pub use boost::{Model, Params};
+
+/// The shipped boosted ranker, written by `backtest --fit --model-out src/review/ranker_model.json`.
+const MODEL_JSON: &str = include_str!("review/ranker_model.json");
+
+/// The shipped boosted ranker (parsed once).
+pub fn model() -> &'static Model {
+    static M: std::sync::OnceLock<Model> = std::sync::OnceLock::new();
+    M.get_or_init(|| serde_json::from_str(MODEL_JSON).expect("src/review/ranker_model.json is a valid model"))
+}
+
 // ------------------------------------------------------------------ model
 
-/// Names of the ranker's features, in the order of [`WEIGHTS`].
+/// Names of the rankers' features, in the order of [`WEIGHTS`] and of the model file.
 pub const FEATURES: [&str; NF] = [
     "cochange",        // Σ over changed files of n(a,b) / max(churn a, churn b)
     "cochange_2hop",   // ln(1 + Σ P(x|a)·P(b|x)) through partners x with P(x|a) ≥ 0.2
@@ -42,14 +57,22 @@ pub const FEATURES: [&str; NF] = [
     "test_pair",       // foo.rs <-> tests/foo.rs, foo_test.go, foo.test.ts, test_foo.py …
     "dir_proximity",   // exp(-d / 2), d = directory-tree distance to the nearest changed file
     "same_component",  // share of changed files with the same first two path components
+    "commit_jaccard",  // max Jaccard overlap between the change set and one past commit that touched it
+    "confidence_max",  // max over changed files a of P(candidate | a) = n(a,b) / churn(a)
+    "cochange_share",  // share of the changed files it has ever co-changed with
+    "dir_share",       // share of the changed files in its own directory
+    "last_touch",      // exp(-age / 10), age in commits since it last changed
 ];
-pub const NF: usize = 13;
+pub const NF: usize = 18;
+/// The first `NL` features are the ones the linear model uses.
+pub const NL: usize = 13;
 
-/// Frozen weights (raw feature scale), fitted with `repocortex query backtest --fit`
-/// by conditional-logit maximum likelihood on the eligible commits ranked
-/// 61–300 from newest of the shipped Relate store. The newest 60 (the
-/// reported test window) were never used.
-pub const WEIGHTS: [f64; NF] = [0.876, -0.189, 0.96, 2.254, 2.324, 0.424, -0.189, 1.326, 1.562, 1.837, 0.764, 1.097, -2.181];
+/// The linear model (v2), kept as a baseline and as the fallback scorer:
+/// frozen weights on the first [`NL`] features (the rest weigh 0), fitted by
+/// conditional-logit maximum likelihood on the eligible commits ranked 61–300
+/// from newest of the shipped Relate store (`backtest --fit` refits them). The
+/// newest 60 (the reported test window) were never used.
+pub const WEIGHTS: [f64; NF] = [0.876, -0.189, 0.96, 2.254, 2.324, 0.424, -0.189, 1.326, 1.562, 1.837, 0.764, 1.097, -2.181, 0.0, 0.0, 0.0, 0.0, 0.0];
 
 /// Half-life, in commits, of the `recent_churn` decay.
 pub const HALF_LIFE_COMMITS: f64 = 50.0;
@@ -430,6 +453,28 @@ pub fn candidates(c: &Corpus, h: &History, given: &[usize]) -> Vec<Candidate> {
         }
     }
 
+    // past commits that touched the change set, with their overlap with it
+    let mut overlap: HashMap<u32, u32> = HashMap::new();
+    for &g in given {
+        for &j in &h.touched[g] {
+            *overlap.entry(j).or_default() += 1;
+        }
+    }
+    let mut jacc: HashMap<usize, f64> = HashMap::new();
+    for (&j, &o) in &overlap {
+        let fs = &c.commits[j as usize].1;
+        if !eligible(fs) {
+            continue;
+        }
+        let v = o as f64 / (given.len() + fs.len() - o as usize) as f64;
+        for &b in fs {
+            if !gs.contains(&b) {
+                let e = jacc.entry(b).or_default();
+                *e = e.max(v);
+            }
+        }
+    }
+
     let lam = std::f64::consts::LN_2 / HALF_LIFE_COMMITS;
     let now = h.learned as f64;
     let mut tf: HashMap<u32, f64> = HashMap::new();
@@ -468,6 +513,20 @@ pub fn candidates(c: &Corpus, h: &History, given: &[usize]) -> Vec<Candidate> {
         x[10] = (stem_hit && test_pair) as u8 as f64;
         x[11] = if dmin == usize::MAX { 0.0 } else { (-(dmin as f64) / 2.0).exp() };
         x[12] = comp as f64 / ng;
+        x[13] = jacc.get(&p).copied().unwrap_or(0.0);
+        let (mut conf, mut shared, mut same_dir) = (0.0f64, 0usize, 0usize);
+        for &g in given {
+            let n = h.pair(g, p);
+            if n > 0 {
+                shared += 1;
+                conf = conf.max(n as f64 / h.churn[g].max(1) as f64);
+            }
+            same_dir += (c.meta[g].dir == m.dir) as usize;
+        }
+        x[14] = conf;
+        x[15] = shared as f64 / ng;
+        x[16] = same_dir as f64 / ng;
+        x[17] = h.touched[p].last().map_or(0.0, |&j| (-(now - j as f64) / 10.0).exp());
     }
     out
 }
@@ -489,9 +548,19 @@ pub fn rank_with(c: &Corpus, mut cands: Vec<Candidate>, w: &[f64; NF]) -> Vec<Ca
     cands
 }
 
-/// The shipped ranker: candidates of `given` scored with [`WEIGHTS`].
+/// Score candidates with a boosted `model` and sort best first (ties by path).
+/// `score` is the model output times its softmax scale.
+pub fn rank_boosted(c: &Corpus, mut cands: Vec<Candidate>, m: &Model) -> Vec<Candidate> {
+    for e in &mut cands {
+        e.score = m.scale * m.score(&e.x);
+    }
+    cands.sort_by(|a, b| b.score.total_cmp(&a.score).then_with(|| c.paths[a.file].cmp(&c.paths[b.file])));
+    cands
+}
+
+/// The shipped ranker: candidates of `given` scored by the boosted [`model`].
 pub fn rank(c: &Corpus, h: &History, given: &[usize]) -> Vec<Candidate> {
-    rank_with(c, candidates(c, h, given), &WEIGHTS)
+    rank_boosted(c, candidates(c, h, given), model())
 }
 
 /// Softmax over the scores: "if exactly one file was forgotten, how likely is it this one".
@@ -617,7 +686,7 @@ pub fn review(conn: &mut Connection, files: &[String]) -> Result<Json> {
         "hidden_missing": hidden,
         "candidates_scored": scored,
         "warnings": warnings,
-        "model": "learned ranker over co-change, imports, calls, path names and recency (docs/RANKING.md)",
+        "model": "boosted ranker (LambdaRank trees) over co-change, imports, calls, path names and recency (docs/RANKING.md)",
         "compute_ms": (t.elapsed().as_secs_f64() * 1e5).round() / 100.0,
     }))
 }
@@ -701,13 +770,14 @@ impl Tally {
 }
 
 /// Methods compared by the backtest, in display order.
-pub const METHODS: [(&str, &str); 6] = [
+pub const METHODS: [(&str, &str); 7] = [
     ("same_directory", "same directory"),
     ("imports_only", "import graph only"),
     ("cochange_only", "git co-change only"),
     ("previous_ranker", "v1: 4·co-change + imports"),
+    ("linear_ranker", "v2: linear, 13 features"),
     ("review_rule", "as shipped in review"),
-    ("repocortex", "RepoCortex learned ranker"),
+    ("repocortex", "RepoCortex boosted ranker"),
 ];
 const NM: usize = METHODS.len();
 /// How many model suggestions `review` keeps.
@@ -727,21 +797,104 @@ pub fn review_order(ranked: Vec<Candidate>) -> Vec<Candidate> {
 }
 
 /// Ranks of `hidden` under every method of [`METHODS`], same order.
-fn method_ranks(c: &Corpus, h: &History, hidden: usize, given: &[usize], w: &[f64; NF]) -> [Option<usize>; NM] {
+/// Also returns the ranker's rank among candidates that already existed
+/// (had history) before the commit: the strict, point-in-time candidate set.
+fn method_ranks(c: &Corpus, h: &History, hidden: usize, given: &[usize], m: &Model) -> ([Option<usize>; NM], Option<usize>) {
     let cands = candidates(c, h, given);
     let gs: HashSet<usize> = given.iter().copied().collect();
     let pos = |v: Vec<(usize, f64)>| -> Vec<(usize, f64)> { v.into_iter().filter(|x| x.1 > 0.0).collect() };
     let im: Vec<(usize, f64)> = pos(cands.iter().map(|e| (e.file, e.import_links as f64)).collect());
     let co: Vec<(usize, f64)> = pos(cands.iter().map(|e| (e.file, e.cochange)).collect());
     let v1: Vec<(usize, f64)> = pos(cands.iter().map(|e| (e.file, 4.0 * e.cochange + e.import_links as f64)).collect());
-    let ranked = rank_with(c, cands, w);
+    let lin: Vec<(usize, f64)> = cands.iter().map(|e| (e.file, dot(&WEIGHTS, &e.x))).collect();
+    let ranked = rank_boosted(c, cands, m);
     let model: Vec<(usize, f64)> = ranked.iter().map(|e| (e.file, e.score)).collect();
+    let existed: Vec<(usize, f64)> = model.iter().copied().filter(|&(f, _)| h.churn(f) > 0).collect();
     let shown = review_order(ranked);
     let review = shown.iter().position(|e| e.file == hidden).map(|i| i + 1);
     // naive baseline: other files of the same directories, most-churned first
     let dirs: HashSet<&str> = given.iter().map(|&g| c.meta[g].dir.as_str()).collect();
     let dir: Vec<(usize, f64)> = (0..c.paths.len()).filter(|&f| h.churn(f) > 0 && !gs.contains(&f) && dirs.contains(c.meta[f].dir.as_str())).map(|f| (f, h.churn(f) as f64)).collect();
-    [rank_of(c, &dir, hidden), rank_of(c, &im, hidden), rank_of(c, &co, hidden), rank_of(c, &v1, hidden), review, rank_of(c, &model, hidden)]
+    ([rank_of(c, &dir, hidden), rank_of(c, &im, hidden), rank_of(c, &co, hidden), rank_of(c, &v1, hidden), rank_of(c, &lin, hidden), review, rank_of(c, &model, hidden)], rank_of(c, &existed, hidden))
+}
+
+/// Trial classes of the ceiling analysis, from hopeless to predictable.
+pub const CLASSES: [(&str, &str); 3] = [
+    ("new", "brand-new file: first appears in this very commit"),
+    ("no_tie", "existed, but no earlier co-change and no import/call link with the rest"),
+    ("predictable", "an earlier co-change or an import/call link with the rest"),
+];
+
+/// Which [`CLASSES`] entry a trial falls in: can history (plus the static
+/// graph) tie the hidden file to the files that were kept?
+pub fn trial_class(c: &Corpus, h: &History, hidden: usize, given: &[usize]) -> usize {
+    if h.churn(hidden) == 0 {
+        return 0;
+    }
+    let linked = given.iter().any(|&g| h.pair(g, hidden) > 0 || c.imports[g].binary_search(&hidden).is_ok() || c.calls[g].binary_search(&hidden).is_ok());
+    if linked { 2 } else { 1 }
+}
+
+/// Commit-size buckets (files in the commit, hidden one included).
+pub const SIZES: [(usize, usize); 5] = [(2, 2), (3, 5), (6, 10), (11, 20), (21, 40)];
+
+fn size_bucket(files: usize) -> usize {
+    SIZES.iter().position(|&(lo, hi)| files >= lo && files <= hi).unwrap_or(SIZES.len() - 1)
+}
+
+/// The ceiling analysis of one window from `(files in commit, class, ranker
+/// rank, rank among files that existed before the commit)` per trial: class shares, candidate coverage (the best recall any ordering of
+/// the candidate set could reach), and the ranker per class and per commit size.
+pub fn ceiling(trials: impl Iterator<Item = (usize, usize, Option<usize>, Option<usize>)>, k: usize) -> Json {
+    let (mut all, mut cls, mut size, mut size_pred) = (Tally::default(), [Tally::default(); 3], [Tally::default(); SIZES.len()], [Tally::default(); SIZES.len()]);
+    let (mut existing, mut existing_pit) = (Tally::default(), Tally::default());
+    let (mut cov, mut cls_cov, mut size_cov) = (0usize, [0usize; 3], [0usize; SIZES.len()]);
+    for (files, class, rank, pit) in trials {
+        let b = size_bucket(files);
+        all.add(rank, k);
+        if class > 0 {
+            existing.add(rank, k);
+            existing_pit.add(pit, k);
+        }
+        cls[class].add(rank, k);
+        size[b].add(rank, k);
+        if class == 2 {
+            size_pred[b].add(rank, k);
+        }
+        let covered = rank.is_some() as usize;
+        cov += covered;
+        cls_cov[class] += covered;
+        size_cov[b] += covered;
+    }
+    let pct = |a: usize, b: usize| if b == 0 { 0.0 } else { (1000.0 * a as f64 / b as f64).round() / 10.0 };
+    Json::Object(serde_json::Map::from_iter([
+        ("trials".to_string(), json!(all.trials)),
+        ("coverage".to_string(), json!(pct(cov, all.trials))),
+        ("predictable_share".to_string(), json!(pct(cls[2].trials, all.trials))),
+        ("predictable".to_string(), cls[2].json()),
+        ("all".to_string(), all.json()),
+        ("existing".to_string(), existing.json()),
+        ("existing_point_in_time".to_string(), existing_pit.json()),
+        (
+            "classes".to_string(),
+            CLASSES
+                .iter()
+                .enumerate()
+                .map(|(j, (key, what))| json!({"class": key, "what": what, "trials": cls[j].trials, "share": pct(cls[j].trials, all.trials), "coverage": pct(cls_cov[j], cls[j].trials), "metrics": cls[j].json()}))
+                .collect(),
+        ),
+        (
+            "by_size".to_string(),
+            SIZES
+                .iter()
+                .enumerate()
+                .map(|(j, &(lo, hi))| {
+                    let files = if lo == hi { lo.to_string() } else { format!("{lo}-{hi}") };
+                    json!({"files": files, "trials": size[j].trials, "share": pct(size[j].trials, all.trials), "coverage": pct(size_cov[j], size[j].trials), "predictable_share": pct(size_pred[j].trials, size[j].trials), "metrics": size[j].json(), "predictable": size_pred[j].json()})
+                })
+                .collect(),
+        ),
+    ]))
 }
 
 /// Leave-one-out backtest of "what did I forget?" over the last `n_test`
@@ -752,7 +905,7 @@ pub fn backtest(conn: &mut Connection, n_test: usize, k: usize, skip: usize) -> 
     let c = Corpus::load(conn)?;
     let windows: Vec<(usize, usize)> = (0..5).map(|j| (skip + j * n_test, n_test)).collect();
     // one replay per window, in parallel: each trial records the hidden file's rank under every method
-    type Row = (usize, usize, usize, bool, [Option<usize>; NM]);
+    type Row = (usize, usize, usize, bool, usize, ([Option<usize>; NM], Option<usize>));
     let per_window: Vec<Vec<Row>> = std::thread::scope(|sc| {
         let hs: Vec<_> = windows
             .iter()
@@ -762,7 +915,7 @@ pub fn backtest(conn: &mut Connection, n_test: usize, k: usize, skip: usize) -> 
                     let mut rows: Vec<Row> = Vec::new();
                     replay(c, &[win], |_, i, hid, given, h| {
                         let linked = given.iter().any(|&g| c.imports[g].binary_search(&hid).is_ok());
-                        rows.push((i, hid, given.len(), linked, method_ranks(c, h, hid, given, &WEIGHTS)));
+                        rows.push((i, hid, given.len(), linked, trial_class(c, h, hid, given), method_ranks(c, h, hid, given, model())));
                     });
                     rows
                 })
@@ -775,19 +928,19 @@ pub fn backtest(conn: &mut Connection, n_test: usize, k: usize, skip: usize) -> 
     let (mut invisible, mut caught) = (0usize, 0usize);
     let mut examples: Vec<Json> = Vec::new();
     for (w, rows) in per_window.iter().enumerate() {
-        for &(i, hid, n_given, linked, ranks) in rows {
+        for &(i, hid, n_given, linked, _, (ranks, _)) in rows {
             for (m, r) in ranks.iter().enumerate() {
                 tallies[w][m].add(*r, k);
             }
             commits_seen[w].insert(i);
             if w == 0 && !linked {
                 invisible += 1;
-                if ranks[5].is_some_and(|r| r <= k) {
+                if ranks[NM - 1].is_some_and(|r| r <= k) {
                     caught += 1;
                     let p = &c.paths[hid];
                     if examples.len() < 6 && !p.contains("test") {
                         let sha = &c.commits[i].0;
-                        examples.push(json!({"commit": &sha[..10.min(sha.len())], "forgot": p, "given": n_given, "rank": ranks[5]}));
+                        examples.push(json!({"commit": &sha[..10.min(sha.len())], "forgot": p, "given": n_given, "rank": ranks[NM - 1]}));
                     }
                 }
             }
@@ -803,36 +956,32 @@ pub fn backtest(conn: &mut Connection, n_test: usize, k: usize, skip: usize) -> 
         }
         Json::Object(m)
     };
+    let ceilings: Vec<Json> = per_window.iter().map(|rows| ceiling(rows.iter().map(|r| (r.2 + 1, r.4, r.5 .0[NM - 1], r.5 .1)), k)).collect();
     let win_json: Vec<Json> = windows
         .iter()
         .zip(&tallies)
         .zip(&commits_seen)
-        .filter(|((_, ts), _)| ts[0].trials > 0)
-        .map(|((&(s, n), ts), cs)| {
+        .zip(&ceilings)
+        .filter(|(((_, ts), _), _)| ts[0].trials > 0)
+        .map(|(((&(s, n), ts), cs), ceil)| {
             let role = if s < fit_hi && s + n > fit_lo { "fit" } else { "held-out" };
-            json!({"skip": s, "commits": cs.len(), "trials": ts[0].trials, "role": role, "metrics": per_method(ts)})
+            json!({"skip": s, "commits": cs.len(), "trials": ts[0].trials, "role": role, "metrics": per_method(ts), "ceiling": ceil})
         })
         .collect();
     Ok(json!({
         "test_commits": commits_seen[0].len(),
         "trials": main[0].trials,
         "k": k,
-        "recall_at_k": {
-            "same_directory": main[0].recall_at_k(),
-            "imports_only": main[1].recall_at_k(),
-            "cochange_only": main[2].recall_at_k(),
-            "previous_ranker": main[3].recall_at_k(),
-            "review_rule": main[4].recall_at_k(),
-            "repocortex": main[5].recall_at_k(),
-        },
+        "recall_at_k": Json::Object(METHODS.iter().enumerate().map(|(j, (key, _))| (key.to_string(), json!(main[j].recall_at_k()))).collect()),
         "metrics": per_method(main),
+        "ceiling": ceilings[0],
         "windows": win_json,
         "invisible_to_imports": invisible,
         "caught_although_invisible": caught,
         "examples": examples,
         "skipped_newest": skip,
-        "model": {"features": FEATURES, "weights": WEIGHTS, "fit_windows": FIT_WINDOWS.iter().map(|s| json!({"skip": s, "commits": 60})).collect::<Vec<_>>()},
-        "method": "hide one file of each test commit, rank suggestions from the rest; co-change stats rebuilt only from earlier commits (commits > 40 files ignored); ranker weights fitted on eligible commits 61-300 from newest and frozen; import/call graph and path vocabulary from the current index",
+        "model": {"features": FEATURES, "linear_weights": WEIGHTS, "boosted_trees": model().trees.len(), "fit_windows": FIT_WINDOWS.iter().map(|s| json!({"skip": s, "commits": 60})).collect::<Vec<_>>()},
+        "method": "hide one file of each test commit, rank suggestions from the rest; co-change stats rebuilt only from earlier commits (commits > 40 files ignored); both rankers (linear v2 and boosted trees) fitted on eligible commits 61-300 from newest and frozen; import/call graph and path vocabulary from the current index",
         "compute_ms": (t.elapsed().as_secs_f64() * 1e5).round() / 100.0,
     }))
 }
@@ -964,9 +1113,12 @@ fn solve(mut a: [[f64; NF]; NF], mut b: [f64; NF]) -> [f64; NF] {
     x
 }
 
-/// Refit [`WEIGHTS`] on the fit windows (never the newest `skip` commits), with
-/// leave-one-window-out scores so the choice can be judged without the test window.
-pub fn fit(conn: &mut Connection, n: usize, l2: f64) -> Result<Json> {
+/// Refit both rankers on the fit windows (never the newest `skip` commits):
+/// the linear [`WEIGHTS`] and the boosted [`model`], with leave-one-window-out
+/// scores so every choice can be judged without the test window. With
+/// `model_out`, the boosted model is written there (the shipped file is
+/// `src/review/ranker_model.json`).
+pub fn fit(conn: &mut Connection, n: usize, l2: f64, model_out: Option<&str>) -> Result<Json> {
     let t = Instant::now();
     let c = Corpus::load(conn)?;
     let windows: Vec<(usize, usize)> = FIT_WINDOWS.iter().map(|&s| (s, n)).collect();
@@ -990,23 +1142,75 @@ pub fn fit(conn: &mut Connection, n: usize, l2: f64) -> Result<Json> {
         data.push(FitTrial { window: w, x });
     });
     let pick = |keep: &dyn Fn(usize) -> bool| -> Vec<Vec<[f64; NF]>> { data.iter().filter(|d| keep(d.window)).map(|d| d.x.clone()).collect() };
-    let all = fit_conditional_logit(&pick(&|_| true), l2);
-    let folds: Vec<[f64; NF]> = (0..windows.len()).map(|hold| fit_conditional_logit(&pick(&|w| w != hold), l2)).collect();
-    // score: in-sample (all) and out-of-fold (fold weights on their held-out window)
-    let mut ins = vec![Tally::default(); windows.len()];
-    let mut oof = vec![Tally::default(); windows.len()];
+    // linear: only the first NL features (the others are zeroed, so they weigh 0)
+    let linear = |v: Vec<Vec<[f64; NF]>>| -> Vec<Vec<[f64; NF]>> { v.into_iter().map(|t| t.into_iter().map(|x| std::array::from_fn(|j| if j < NL { x[j] } else { 0.0 })).collect()).collect() };
+    let all = fit_conditional_logit(&linear(pick(&|_| true)), l2);
+    let folds: Vec<[f64; NF]> = (0..windows.len()).map(|hold| fit_conditional_logit(&linear(pick(&|w| w != hold)), l2)).collect();
+    // boosted: all windows plus one model per held-out window, in parallel
+    let params = Params::default();
+    let mut trained: Vec<Vec<boost::Tree>> = std::thread::scope(|sc| {
+        let hs: Vec<_> = (0..=windows.len())
+            .map(|hold| {
+                let groups = pick(&|w| w != hold);
+                let params = &params;
+                sc.spawn(move || boost::train(&groups, params))
+            })
+            .collect();
+        hs.into_iter().map(|h| h.join().unwrap_or_default()).collect()
+    });
+    let trees = trained.pop().unwrap_or_default();
+    let fold_models: Vec<Model> = trained.into_iter().map(|trees| Model { features: FEATURES.map(String::from).to_vec(), params: params.clone(), scale: 1.0, trees }).collect();
+    // the softmax scale behind review's "chance", fitted on out-of-fold scores
+    let oof_scores: Vec<Vec<f64>> = data.iter().map(|d| d.x.iter().map(|x| fold_models[d.window].score(x)).collect()).collect();
+    let scale = boost::fit_scale(&oof_scores);
+    let boosted = Model { features: FEATURES.map(String::from).to_vec(), params: params.clone(), scale, trees };
+    // score: in-sample (final) and out-of-fold (fold weights / models on their held-out window)
+    let mut tl = vec![[Tally::default(); 4]; windows.len()];
     replay(&c, &windows, |w, _, hid, given, h| {
         let cands = candidates(&c, h, given);
-        for (ws, tl) in [(&all, &mut ins[w]), (&folds[w], &mut oof[w])] {
-            let sc: Vec<(usize, f64)> = cands.iter().map(|e| (e.file, dot(ws, &e.x))).collect();
-            tl.add(rank_of(&c, &sc, hid), 5);
+        for (j, tally) in tl[w].iter_mut().enumerate() {
+            let sc: Vec<(usize, f64)> = cands
+                .iter()
+                .map(|e| {
+                    let v = match j {
+                        0 => dot(&all, &e.x),
+                        1 => dot(&folds[w], &e.x),
+                        2 => boosted.score(&e.x),
+                        _ => fold_models[w].score(&e.x),
+                    };
+                    (e.file, v)
+                })
+                .collect();
+            tally.add(rank_of(&c, &sc, hid), 5);
         }
     });
+    let pooled = |j: usize| -> Json {
+        let mut p = Tally::default();
+        for w in &tl {
+            let x = w[j];
+            p.trials += x.trials;
+            p.top1 += x.top1;
+            p.top5 += x.top5;
+            p.top10 += x.top10;
+            p.topk += x.topk;
+            p.rr += x.rr;
+        }
+        p.json()
+    };
+    if let Some(path) = model_out {
+        std::fs::write(path, serde_json::to_string(&boosted)? + "\n")?;
+    }
     let r3 = |v: f64| (v * 1000.0).round() / 1000.0;
     Ok(json!({
-        "fitted_weights": FEATURES.iter().zip(all).map(|(f, w)| json!({"feature": f, "weight": r3(w)})).collect::<Vec<_>>(),
+        "fitted_weights": FEATURES.iter().zip(all).take(NL).map(|(f, w)| json!({"feature": f, "weight": r3(w)})).collect::<Vec<_>>(),
         "weights_array": all.map(r3),
-        "windows": windows.iter().enumerate().map(|(j, &(s, n))| json!({"skip": s, "commits": n, "trials": ins[j].trials, "in_sample": ins[j].json(), "leave_one_window_out": oof[j].json()})).collect::<Vec<_>>(),
+        "windows": windows.iter().enumerate().map(|(j, &(s, n))| json!({
+            "skip": s, "commits": n, "trials": tl[j][0].trials,
+            "in_sample": tl[j][0].json(), "leave_one_window_out": tl[j][1].json(),
+            "boosted_in_sample": tl[j][2].json(), "boosted_leave_one_window_out": tl[j][3].json(),
+        })).collect::<Vec<_>>(),
+        "pooled_leave_one_window_out": {"linear": pooled(1), "boosted": pooled(3)},
+        "boosted": {"trees": boosted.trees.len(), "scale": r3(boosted.scale), "params": params, "matches_shipped": boosted == *model(), "written_to": model_out},
         "l2": l2,
         "negatives_per_trial": FIT_NEGATIVES,
         "compute_ms": (t.elapsed().as_secs_f64() * 1e5).round() / 100.0,

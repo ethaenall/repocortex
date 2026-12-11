@@ -450,14 +450,63 @@ fn review_view(s: &Style, v: &Json) -> String {
     o
 }
 
-const BACKTEST_METHODS: [(&str, &str); 6] = [
+const BACKTEST_METHODS: [(&str, &str); 7] = [
     ("same_directory", "same directory"),
     ("imports_only", "import graph only"),
     ("cochange_only", "git co-change only"),
     ("previous_ranker", "v1: 4·co-change + imports"),
+    ("linear_ranker", "v2: linear, 13 features"),
     ("review_rule", "as shipped in review"),
-    ("repocortex", "RepoCortex learned ranker"),
+    ("repocortex", "RepoCortex boosted ranker"),
 ];
+
+fn mrr(v: &Json) -> String {
+    v.as_f64().map_or("–".into(), |x| format!("{x:.3}"))
+}
+
+/// The "how high can it go?" block of `query backtest`.
+fn ceiling_view(s: &Style, c: &Json) -> String {
+    let mut o = format!("\n  {}\n", s.bold("How high can it go? Every trial of the first window, by what history could know"));
+    let names = [("new", "brand-new file (first commit it appears in)"), ("no_tie", "existed, but no co-change / import / call tie"), ("predictable", "predictable: co-change or import/call tie")];
+    let mut rows: Vec<Vec<String>> = c["classes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|r| {
+            let key = r["class"].as_str().unwrap_or("");
+            let name = names.iter().find(|n| n.0 == key).map_or(key, |n| n.1);
+            let m = &r["metrics"];
+            vec![name.to_string(), st(&r["trials"]), pct(&r["share"]), pct(&r["coverage"]), pct(&m["top1"]), pct(&m["top5"]), pct(&m["top10"]), mrr(&m["mrr"])]
+        })
+        .collect();
+    let a = &c["all"];
+    rows.push(vec!["all trials".into(), st(&c["trials"]), "100.0%".into(), pct(&c["coverage"]), pct(&a["top1"]), pct(&a["top5"]), pct(&a["top10"]), mrr(&a["mrr"])]);
+    o += &table(s, &["class", "trials", "share", "in cands", "top-1", "top-5", "top-10", "MRR"], &rows, &[46, 6, 6, 9, 6, 6, 6, 5]);
+    o += &format!(
+        "  {} of hidden files are in the candidate set at all: the ceiling on recall@any-k. Candidate coverage is not the bottleneck; ordering is.\n",
+        s.bold(&pct(&c["coverage"]))
+    );
+    let (e, p) = (&c["existing"], &c["existing_point_in_time"]);
+    o += &s.dim(&format!(
+        "  Existing files only (what review can ever suggest): top-5 {}, MRR {}; with only files that existed before the commit as candidates: top-5 {}, MRR {}.\n  Hits on brand-new files lean on today's import graph, which already knows the file.\n",
+        pct(&e["top5"]),
+        mrr(&e["mrr"]),
+        pct(&p["top5"]),
+        mrr(&p["mrr"])
+    ));
+    let rows: Vec<Vec<String>> = c["by_size"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|r| {
+            let (m, pm) = (&r["metrics"], &r["predictable"]);
+            vec![st(&r["files"]), st(&r["trials"]), pct(&r["share"]), pct(&r["predictable_share"]), pct(&m["top1"]), pct(&m["top5"]), mrr(&m["mrr"]), pct(&pm["top5"]), mrr(&pm["mrr"])]
+        })
+        .collect();
+    o += &format!("\n  {}\n", s.bold("By commit size (hiding 1 of 2 files leaves one clue; 1 of 20 leaves 19)"));
+    o += &table(s, &["files in commit", "trials", "share", "predictable", "top-1", "top-5", "MRR", "top-5 pred.", "MRR pred."], &rows, &[15, 6, 6, 11, 6, 6, 5, 11, 9]);
+    o
+}
 
 /// `query backtest`: top-1/5/10/MRR for every method, then every window.
 fn backtest_view(s: &Style, v: &Json) -> String {
@@ -496,13 +545,20 @@ fn backtest_view(s: &Style, v: &Json) -> String {
     let (base, v1, ours) = (r["imports_only"].as_f64().unwrap_or(0.0), r["previous_ranker"].as_f64().unwrap_or(0.0), r["repocortex"].as_f64().unwrap_or(0.0));
     if base > 0.0 {
         o += &format!(
-            "\n  {} the import graph alone at top-{k}, {} over the v1 ranker.\n",
+            "\n  {} the import graph alone at top-{k}, {} over the v1 ranker",
             s.green(&s.bold(&format!("{:.2}×", ours / base))),
             s.green(&s.bold(&format!("{:+.1} pts", ours - v1)))
         );
+        match r["linear_ranker"].as_f64() {
+            Some(lin) => o += &format!(", {} over the v2 linear ranker.\n", s.bold(&format!("{:+.1} pts", ours - lin))),
+            None => o += ".\n",
+        }
+    }
+    if v["ceiling"].is_object() {
+        o += &ceiling_view(s, &v["ceiling"]);
     }
     if let Some(ws) = v["windows"].as_array().filter(|a| a.len() > 1) {
-        o += &format!("\n  {}\n", s.bold("Every window (weights fitted on the fit windows only, then frozen)"));
+        o += &format!("\n  {}\n", s.bold("Every window (rankers fitted on the fit windows only, then frozen; fit rows are in-sample)"));
         let rows: Vec<Vec<String>> = ws
             .iter()
             .map(|w| {
@@ -515,6 +571,7 @@ fn backtest_view(s: &Style, v: &Json) -> String {
                     st(&w["trials"]),
                     pct(&mm["imports_only"]["top5"]),
                     pct(&mm["previous_ranker"]["top5"]),
+                    pct(&mm["linear_ranker"]["top5"]),
                     pct(&mm["repocortex"]["top1"]),
                     pct(&mm["repocortex"]["top5"]),
                     pct(&mm["repocortex"]["top10"]),
@@ -522,7 +579,7 @@ fn backtest_view(s: &Style, v: &Json) -> String {
                 ]
             })
             .collect();
-        o += &table(s, &["window (newest first)", "role", "trials", "imports@5", "v1@5", "ours@1", "ours@5", "ours@10", "MRR"], &rows, &[22, 8, 6, 9, 6, 6, 6, 7, 5]);
+        o += &table(s, &["window (newest first)", "role", "trials", "imports@5", "v1@5", "v2@5", "ours@1", "ours@5", "ours@10", "MRR"], &rows, &[22, 8, 6, 9, 6, 6, 6, 6, 7, 5]);
     }
     o += &format!(
         "\n  {} of the forgotten files had {} import link to the rest of the commit; RepoCortex still put {} of them in its top {k}.\n",
@@ -539,24 +596,41 @@ fn backtest_view(s: &Style, v: &Json) -> String {
     o
 }
 
-/// `query backtest --fit`: the refitted weights and how they score per window.
+/// `query backtest --fit`: the refitted rankers and how they score per window.
 fn fit_view(s: &Style, v: &Json) -> String {
-    let mut o = format!("{} conditional logit · L2 {} · {} sampled negatives per trial\n\n", s.bold("🧮 Ranker fit"), st(&v["l2"]), st(&v["negatives_per_trial"]));
+    let mut o = format!("{} linear: conditional logit · L2 {} · {} sampled negatives per trial\n\n", s.bold("🧮 Ranker fit"), st(&v["l2"]), st(&v["negatives_per_trial"]));
     let rows: Vec<Vec<String>> = v["fitted_weights"].as_array().into_iter().flatten().map(|w| vec![st(&w["feature"]), format!("{:+.3}", w["weight"].as_f64().unwrap_or(0.0))]).collect();
     o += &table(s, &["feature", "weight"], &rows, &[20, 8]);
-    let rows: Vec<Vec<String>> = v["windows"]
+    let b = &v["boosted"];
+    let p = &b["params"];
+    o += &format!(
+        "\n  {} {} LambdaRank trees · {} leaves · learning rate {} · min {} rows per leaf · softmax scale {}\n",
+        s.bold("boosted:"),
+        st(&b["trees"]),
+        st(&p["num_leaves"]),
+        st(&p["learning_rate"]),
+        st(&p["min_data_in_leaf"]),
+        st(&b["scale"])
+    );
+    o += &if b["matches_shipped"] == Json::Bool(true) { s.green("  identical to the shipped model (src/review/ranker_model.json)\n") } else { s.yellow("  differs from the shipped model (src/review/ranker_model.json)\n") };
+    if let Some(path) = b["written_to"].as_str() {
+        o += &s.dim(&format!("  written to {path}\n"));
+    }
+    let m5 = |x: &Json| format!("{} / {}", pct(&x["top5"]), mrr(&x["mrr"]));
+    let mut rows: Vec<Vec<String>> = v["windows"]
         .as_array()
         .into_iter()
         .flatten()
         .map(|w| {
             let sk = w["skip"].as_u64().unwrap_or(0);
-            let (a, b) = (&w["in_sample"], &w["leave_one_window_out"]);
-            vec![format!("commits {}–{}", sk + 1, sk + w["commits"].as_u64().unwrap_or(0)), st(&w["trials"]), pct(&a["top5"]), format!("{:.3}", a["mrr"].as_f64().unwrap_or(0.0)), pct(&b["top5"]), format!("{:.3}", b["mrr"].as_f64().unwrap_or(0.0))]
+            vec![format!("commits {}–{}", sk + 1, sk + w["commits"].as_u64().unwrap_or(0)), st(&w["trials"]), m5(&w["in_sample"]), m5(&w["leave_one_window_out"]), m5(&w["boosted_in_sample"]), m5(&w["boosted_leave_one_window_out"])]
         })
         .collect();
-    o += &format!("\n  {}\n", s.bold("Fit windows (the newest window is never used)"));
-    o += &table(s, &["window", "trials", "in@5", "in MRR", "LOWO@5", "LOWO MRR"], &rows, &[20, 6, 6, 6, 6, 8]);
-    o += &s.dim("  LOWO = weights fitted on the other three windows, scored on this one\n");
+    let pl = &v["pooled_leave_one_window_out"];
+    rows.push(vec!["pooled".into(), "".into(), "".into(), m5(&pl["linear"]), "".into(), m5(&pl["boosted"])]);
+    o += &format!("\n  {}\n", s.bold("Fit windows, top-5 / MRR (the newest window is never used)"));
+    o += &table(s, &["window", "trials", "linear in", "linear LOWO", "boosted in", "boosted LOWO"], &rows, &[20, 6, 14, 14, 14, 14]);
+    o += &s.dim("  LOWO = fitted on the other three windows, scored on this one\n");
     o
 }
 

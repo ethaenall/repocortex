@@ -49,7 +49,7 @@ relate --database data/relate-repo.rl "MATCH (n) RETURN labels(n), count(*) ORDE
 ./target/release/repocortex query backtest | head -9
 ```
 
-> "It's an MCP server with eight tools, and a Claude Code hook that drops these warnings into the agent's context before every edit. Does it help? On Relate's last 60 real commits, hide one changed file: a learned ranker puts it in the top five 47 percent of the time, 2.16 times the import graph, with weights frozen on older history. And the warnings are real: 106 lessons mined from Relate's own reverts and fix-ups, each pointing to its commits."
+> "It's an MCP server with eight tools, and a Claude Code hook that drops these warnings into the agent's context before every edit. Does it help? On Relate's last 60 real commits, hide one changed file: a learned ranker puts it in the top five 52 percent of the time, 2.4 times the import graph, with weights frozen on older history. And the warnings are real: 106 lessons mined from Relate's own reverts and fix-ups, each pointing to its commits."
 
 **1:12–1:35 · Browser** (switch to the browser tab, press **▶ Play the guided story**)
 

@@ -50,7 +50,7 @@ When that agent later learns something better, it records a correction. Relate c
 
 ### Proof it works: a backtest on Relate's own history
 
-For each of the last 60 real commits, hide one changed file and ask "what did I forget?" from the rest. Co-change statistics are rebuilt only from commits *before* the one being tested. The ranker is a 13-feature conditional logit (import share, degree-normalised import walk, calls, co-change, path topic and name overlap, directory proximity, recent churn, test pairing) fitted **only on commits 61–300**, then frozen. The newest 60 commits never touched a feature choice or a weight (`repocortex query backtest --fit` reproduces the weights).
+For each of the last 60 real commits, hide one changed file and ask "what did I forget?" from the rest. Co-change statistics are rebuilt only from commits *before* the one being tested. The ranker is 200 LambdaRank boosted trees over 18 features (import share, degree-normalised import walk, calls, co-change share and Jaccard, path topic and name overlap, directory proximity, recent churn, test pairing, ...), trained by a small dependency-free trainer in [`src/review/boost.rs`](src/review/boost.rs) **only on commits 61–300**, then frozen. The newest 60 commits never touched a feature choice or a parameter (`repocortex query backtest --fit` reproduces the shipped model bit for bit).
 
 ```text
 $ repocortex query backtest
@@ -61,21 +61,34 @@ $ repocortex query backtest
   import graph only             5.6%  21.6%  35.0%  0.144   █████████
   git co-change only           11.3%  25.0%  36.7%  0.189   ██████████
   v1: 4·co-change + imports    15.8%  34.0%  47.4%  0.255   ██████████████
-  as shipped in review         20.9%  46.8%  57.3%  0.326   ███████████████████
-  RepoCortex learned ranker    22.0%  46.6%  56.8%  0.335   ███████████████████
+  v2: linear, 13 features      22.0%  46.6%  56.8%  0.335   ███████████████████
+  as shipped in review         19.7%  50.6%  66.5%  0.329   ████████████████████
+  RepoCortex boosted ranker    24.1%  51.9%  66.5%  0.369   █████████████████████
 
-  2.16× the import graph alone at top-5, +12.6 pts over the v1 ranker.
-
-  Every window (weights fitted on the fit windows only, then frozen)
-  window (newest first)  role      trials  imports@5  v1@5   ours@1  ours@5  ours@10  MRR  
-  commits 1–60           held-out     532  21.6%      34.0%  22.0%   46.6%   56.8%    0.335
-  commits 61–120         fit          598  18.6%      26.9%  19.9%   42.8%   53.7%    0.313
-  commits 121–180        fit          581  23.1%      29.1%  22.5%   46.1%   59.4%    0.343
-  commits 181–240        fit          439  23.9%      32.3%  23.5%   47.6%   57.6%    0.348
-  commits 241–300        fit          650  18.0%      35.4%  20.6%   45.8%   55.5%    0.330
+  2.40× the import graph alone at top-5, +17.9 pts over the v1 ranker, +5.3 pts over the v2 linear ranker.
 ```
 
-**46.6% top-5 on held-out commits, 2.16× the import graph and +12.6 points over v1.** It holds on five older held-out windows on the other side of the fit data (40.7–43.1% vs 15.8–22.4% for imports, `--skip 300`), and leave-one-window-out scores on the fit windows (42.6–46.9%) match in-sample, so it is not overfit. "As shipped in review" is exactly the order `query review` prints. Caveats, in full in [docs/RANKING.md](docs/RANKING.md): the import graph and path vocabulary come from the current index (a mild leak shared by every baseline), the history covers one month, and the weights are Relate's defaults for other repos (`--fit` refits them).
+**51.9% top-5 and 66.5% top-10 on held-out commits: 2.40× the import graph, +17.9 points over v1.** It beats the linear v2 in all five older held-out windows on the other side of the fit data (`--skip 300`).
+
+#### Shouldn't it be higher? The ceiling
+
+The same command measures what history could possibly know:
+
+```text
+  How high can it go? Every trial of the first window, by what history could know
+  class                                          trials  share   in cands  top-1  top-5  top-10  MRR  
+  brand-new file (first commit it appears in)        62  11.7%   98.4%     29.0%  56.5%  69.4%   0.399
+  existed, but no co-change / import / call tie      13  2.4%    76.9%     0.0%   0.0%   0.0%    0.007
+  predictable: co-change or import/call tie         457  85.9%   100.0%    24.1%  52.7%  68.1%   0.375
+  all trials                                        532  100.0%  99.2%     24.1%  51.9%  66.5%   0.369
+  99.2% of hidden files are in the candidate set at all: the ceiling on recall@any-k. Candidate coverage is not the bottleneck; ordering is.
+  Existing files only (what review can ever suggest): top-5 51.3%, MRR 0.365; with only files that existed before the commit as candidates: top-5 51.5%, MRR 0.368.
+  Hits on brand-new files lean on today's import graph, which already knows the file.
+```
+
+- **12% of forgotten files are brand-new**, created in that very commit. No history can predict a file that does not exist yet. (Its hits lean on today's import graph, so the honest number for existing files is **51.5% top-5**.)
+- **The hidden file is in the candidate set 99.2% of the time**, so recall is not capped by search. What remains is ordering among many equally plausible siblings: half the trials come from 11–20-file commits that sweep a whole subsystem, where the clues point at dozens of neighbours.
+- Ideas that would push the number up by peeking (a "no history" flag, future commits, the commit message that may name the file) were measured and rejected. Full write-up: [docs/RANKING.md](docs/RANKING.md). Remaining caveats: the import graph and path vocabulary come from the current index (shared by every baseline), the history covers one month, and the shipped model is Relate's default for other repos (`--fit` retrains it).
 
 ### Three ways it reaches an agent
 

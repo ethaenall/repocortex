@@ -1,9 +1,11 @@
 //! Unit-level tests of the "which file did I forget?" ranker (src/review.rs):
 //! path features, the no-look-ahead history, candidate generation, the frozen
-//! model's basic preferences, the review ordering and the conditional-logit fitter.
+//! models' basic preferences, the review ordering, the ceiling classes, the
+//! conditional-logit fitter and the boosted-tree trainer.
 //! No store, no git: everything is built from plain data and runs in milliseconds.
 
-use repocortex::review::{self, Candidate, Corpus, History, Tally, FEATURES, NF, WEIGHTS};
+use repocortex::review::boost::{self, Params, Tree};
+use repocortex::review::{self, Candidate, Corpus, History, Tally, FEATURES, NF, NL, WEIGHTS};
 
 fn sv(v: &[&str]) -> Vec<String> {
     v.iter().map(|s| s.to_string()).collect()
@@ -51,6 +53,70 @@ fn model_shape_is_consistent() {
         let i = FEATURES.iter().position(|x| *x == f).unwrap();
         assert!(WEIGHTS[i] > 0.0, "{f} has weight {}", WEIGHTS[i]);
     }
+    // the linear model only uses the first NL features
+    assert!(WEIGHTS[NL..].iter().all(|w| *w == 0.0));
+    // the shipped boosted model matches the feature list and its own parameters
+    let m = review::model();
+    assert_eq!(m.features, FEATURES.map(String::from).to_vec());
+    assert_eq!(m.trees.len(), m.params.rounds);
+    assert!(m.scale.is_finite() && m.scale > 0.0, "{}", m.scale);
+    for t in &m.trees {
+        assert!(t.feature.iter().all(|&f| (f as usize) < NF));
+        assert_eq!(t.leaf.len(), t.feature.len() + 1, "a binary tree has one more leaf than splits");
+        assert!(t.leaf.iter().all(|v| v.is_finite()));
+    }
+}
+
+#[test]
+fn change_set_features() {
+    let c = corpus();
+    let h = History::full(&c);
+    let given = ids(&c, &["src/wal.rs"]);
+    let cands = review::candidates(&c, &h, &given);
+    let ck = cands.iter().find(|e| c.paths[e.file] == "src/checkpoint.rs").unwrap();
+    let f = |name: &str| ck.x[FEATURES.iter().position(|x| *x == name).unwrap()];
+    // c2 and c3 are exactly {wal, checkpoint}: Jaccard 1 / (1 + 2 - 1)
+    assert!((f("commit_jaccard") - 0.5).abs() < 1e-9, "{}", f("commit_jaccard"));
+    assert!((f("confidence_max") - 1.0).abs() < 1e-9, "3 of wal's 3 commits");
+    assert_eq!((f("cochange_share"), f("dir_share")), (1.0, 1.0));
+    // last changed in c3, two commits before "now" (4 commits learned)
+    assert!((f("last_touch") - (-0.2f64).exp()).abs() < 1e-9, "{}", f("last_touch"));
+    let app = cands.iter().find(|e| c.paths[e.file] == "web/app.ts").unwrap();
+    assert_eq!(app.x[FEATURES.iter().position(|x| *x == "dir_share").unwrap()], 0.0);
+}
+
+#[test]
+fn ceiling_classes() {
+    // a.rs and b.rs co-change; c.rs exists but is never tied to them; n.rs is new in c3
+    let files = sv(&["src/a.rs", "src/b.rs", "lib/c.rs", "src/n.rs"]);
+    let commits = vec![commit("c1", "1", &["src/a.rs", "src/b.rs"]), commit("c2", "2", &["lib/c.rs"]), commit("c3", "3", &["src/a.rs", "src/b.rs", "lib/c.rs", "src/n.rs"])];
+    let c = Corpus::new(&files, commits, &[], &[]);
+    let mut h = History::new(&c);
+    h.learn(&c.commits[0].1);
+    h.learn(&c.commits[1].1);
+    let all = c.commits[2].1.clone();
+    let class = |hid: &str| {
+        let hid = c.file(hid).unwrap();
+        let given: Vec<usize> = all.iter().copied().filter(|&f| f != hid).collect();
+        review::CLASSES[review::trial_class(&c, &h, hid, &given)].0
+    };
+    assert_eq!((class("src/n.rs"), class("lib/c.rs"), class("src/a.rs")), ("new", "no_tie", "predictable"));
+    // an import or call link also makes a file predictable
+    let c2 = Corpus::new(&files, vec![commit("c1", "1", &["lib/c.rs"]), commit("c2", "2", &["src/a.rs", "lib/c.rs"])], &[("src/a.rs".into(), "lib/c.rs".into())], &[]);
+    let mut h2 = History::new(&c2);
+    h2.learn(&c2.commits[0].1);
+    assert_eq!(review::trial_class(&c2, &h2, c2.file("lib/c.rs").unwrap(), &[c2.file("src/a.rs").unwrap()]), 2);
+
+    // (files in commit, class, rank, point-in-time rank)
+    let rows = vec![(2, 0, Some(1), None), (2, 2, Some(3), Some(3)), (10, 2, Some(8), Some(7)), (10, 1, None, None)];
+    let j = review::ceiling(rows.into_iter(), 5);
+    assert_eq!((j["trials"].as_u64(), j["coverage"].as_f64(), j["predictable_share"].as_f64()), (Some(4), Some(75.0), Some(50.0)));
+    assert_eq!(j["classes"][0]["class"], "new");
+    assert_eq!((j["classes"][1]["coverage"].as_f64(), j["classes"][2]["metrics"]["top5"].as_f64()), (Some(0.0), Some(50.0)));
+    assert_eq!(j["existing"]["top5"].as_f64(), Some(33.3));
+    assert_eq!(j["existing_point_in_time"]["top10"].as_f64(), Some(66.7));
+    assert_eq!((j["by_size"][0]["files"].as_str(), j["by_size"][0]["trials"].as_u64()), (Some("2"), Some(2)));
+    assert_eq!((j["by_size"][2]["files"].as_str(), j["by_size"][2]["predictable_share"].as_f64()), (Some("6-10"), Some(50.0)));
 }
 
 #[test]
@@ -174,4 +240,50 @@ fn conditional_logit_fit_recovers_the_signal() {
     assert!(w[0] > 1.0, "{w:?}");
     assert!(w[1].abs() < w[0] / 3.0, "{w:?}");
     assert!(w.iter().all(|v| v.is_finite()));
+}
+
+#[test]
+fn tree_eval_follows_thresholds() {
+    // x0 <= 1 → leaf 0; else x1 <= 0.5 → leaf 1, else leaf 2
+    let t = Tree { feature: vec![0, 1], threshold: vec![1.0, 0.5], left: vec![!0, !1], right: vec![1, !2], leaf: vec![-1.0, 2.0, 3.0] };
+    let x = |a: f64, b: f64| {
+        let mut v = [0.0; NF];
+        v[0] = a;
+        v[1] = b;
+        v
+    };
+    assert_eq!((t.eval(&x(1.0, 9.0)), t.eval(&x(2.0, 0.5)), t.eval(&x(2.0, 0.6))), (-1.0, 2.0, 3.0));
+    assert_eq!(Tree { leaf: vec![0.25], ..Default::default() }.eval(&x(0.0, 0.0)), 0.25);
+}
+
+#[test]
+fn boosted_trees_learn_a_nonlinear_ranking() {
+    // the relevant row (row 0) has x0 in a middle band; a linear score cannot express that
+    let mut seed = 11u64;
+    let mut rnd = move || {
+        seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        (seed >> 11) as f64 / (1u64 << 53) as f64
+    };
+    let groups: Vec<Vec<[f64; NF]>> = (0..300)
+        .map(|_| {
+            (0..30)
+                .map(|j| {
+                    let mut x = [0.0; NF];
+                    x[0] = if j == 0 { 0.4 + 0.2 * rnd() } else if rnd() < 0.5 { 0.4 * rnd() } else { 0.6 + 0.4 * rnd() };
+                    x[1] = rnd();
+                    x
+                })
+                .collect()
+        })
+        .collect();
+    let p = Params { rounds: 30, min_data_in_leaf: 20, ..Params::default() };
+    let trees = boost::train(&groups, &p);
+    assert_eq!(trees, boost::train(&groups, &p), "training is deterministic");
+    let m = boost::Model { features: FEATURES.map(String::from).to_vec(), params: p, scale: 1.0, trees };
+    let top1 = groups.iter().filter(|g| g[1..].iter().all(|x| m.score(x) < m.score(&g[0]))).count();
+    assert!(top1 > 250, "relevant row first in {top1} of 300 groups");
+    // the softmax scale fitted on those scores is positive and finite
+    let scores: Vec<Vec<f64>> = groups.iter().map(|g| g.iter().map(|x| m.score(x)).collect()).collect();
+    let a = boost::fit_scale(&scores);
+    assert!(a.is_finite() && a > 0.0, "{a}");
 }

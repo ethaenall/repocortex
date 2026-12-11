@@ -1789,7 +1789,7 @@ const STEPS: Step[] = [
   },
   {
     title: "Your turn",
-    text: () => `Full audit trail of what every agent believed and who corrected it, including <b>${minedSentence().total} lessons mined from Relate's own reverts and fix-ups</b>, each linked to its commits. The same graph powers an <b>MCP server</b> and a <b>Claude Code hook</b> that warns before every edit. Backtested on Relate's last 60 commits, its learned ranker puts the file you forgot in the top 5 <b>47%</b> of the time, <b>2.16×</b> the import graph. Now edit the Cypher, click a file, or drag the slider.`,
+    text: () => `Full audit trail of what every agent believed and who corrected it, including <b>${minedSentence().total} lessons mined from Relate's own reverts and fix-ups</b>, each linked to its commits. The same graph powers an <b>MCP server</b> and a <b>Claude Code hook</b> that warns before every edit. Backtested on Relate's last 60 commits, its learned ranker puts the file you forgot in the top 5 <b>52%</b> of the time, <b>2.4×</b> the import graph. Now edit the Cypher, click a file, or drag the slider.`,
     ms: 0,
     run: () => runPreset("lessons"),
   },
