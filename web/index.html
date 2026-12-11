@@ -33,6 +33,7 @@
         <h2>Shortcuts</h2>
         <dl>
           <dt><kbd>←</kbd> <kbd>→</kbd></dt><dd>previous / next story step</dd>
+          <dt><kbd>Space</kbd></dt><dd>pause / resume the story</dd>
           <dt><kbd>Esc</kbd></dt><dd>close the story (or this panel)</dd>
           <dt><kbd>⌘</kbd>/<kbd>Ctrl</kbd> + <kbd>Enter</kbd></dt><dd>run the Cypher editor</dd>
           <dt><kbd>Shift</kbd> + click</dt><dd>add a file node to “Review a change”</dd>
@@ -97,6 +98,7 @@
       </aside>
 
       <section class="stage" aria-label="Graph">
+        <div class="boot-orb" aria-hidden="true"><i></i><span>Booting Relate in WebAssembly…</span></div>
         <canvas id="graph" role="img" aria-label="Force-directed graph of files, co-change edges and agent lessons. Results are listed in the table."></canvas>
         <div class="legend" aria-hidden="true">
           <span><i class="dot file"></i>File (size = risk)</span>
@@ -127,8 +129,8 @@
 
       <aside class="panel right" aria-label="Query results">
         <div class="result-head"><h2 id="result-title">Results</h2><div id="result-meta" class="result-meta" aria-hidden="true"></div></div>
-        <div id="explain" class="explain"></div>
-        <div id="results" class="results"></div>
+        <div id="explain" class="explain"><span class="skel-line" aria-hidden="true"></span><span class="skel-line short" aria-hidden="true"></span></div>
+        <div id="results" class="results"><div class="skel" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div></div>
       </aside>
     </main>
     <script type="module" src="/src/main.ts"></script>

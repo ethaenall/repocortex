@@ -209,7 +209,10 @@ ORDER BY CASE WHEN chain > 1 THEN 0 ELSE 1 END, CASE WHEN l.kind = 'churn' THEN 
 const nodes: GNode[] = [];
 const edges: GEdge[] = [];
 const byId = new Map<string, GNode>();
-const CRATE_COLORS = ["#4da3ff", "#00d1b2", "#b18cff", "#ffd166", "#ff8fab", "#7bdff2", "#c3f584", "#f4a261", "#90a4ff", "#e9c46a"];
+/** Seven cool-to-neutral hues for the largest crates (kept clear of the warm "signal" colours:
+ *  amber co-change, pink trap, red lessons, gold mined); every small crate shares one quiet slate. */
+const CRATE_COLORS = ["#5aa9ff", "#2fd6b5", "#a48bff", "#9fdc6a", "#7fe3f5", "#e28df0", "#ffb38a"];
+const CRATE_NEUTRAL = "#6f8199";
 const crateColor = new Map<string, string>();
 let highlight: Set<string> | null = null;
 /** Highlighted nodes that are context, not the answer: drawn half-lit. */
@@ -225,6 +228,21 @@ let viewTarget: { x: number; y: number; k: number } | null = null;
 let pulse: Set<string> = new Set();
 let frame = 0;
 let hover: GNode | null = null;
+/** Hovered file + its direct neighbours: the rest of the graph steps back a little. */
+let hoverNb: Set<string> | null = null;
+let hoverAt = 0;
+function setHover(n: GNode | null) {
+  if (n === hover) return;
+  hover = n;
+  hoverAt = performance.now();
+  if (!n) { hoverNb = null; canvas.classList.remove("over-node"); return; }
+  canvas.classList.add("over-node");
+  const nb = new Set([n.id]);
+  for (const e of edges) if (e.a === n || e.b === n) { nb.add(e.a.id); nb.add(e.b.id); }
+  hoverNb = nb;
+}
+/** Screen-space dust drawn behind the graph, drifting at a fraction of the camera pan (parallax depth). */
+const dust = Array.from({ length: 140 }, () => ({ x: Math.random(), y: Math.random(), z: 0.08 + Math.random() * 0.22, r: Math.random() < 0.12 ? 1.3 : 0.7, a: 0.12 + Math.random() * 0.3 }));
 /** File hovered in the results table: ringed on the canvas. */
 let rowHover: string | null = null;
 let alpha = 1;
@@ -272,7 +290,10 @@ function crateName(c: string) { return c.replace(/_/g, "-"); }
 function buildGraph() {
   const crates = [...new Set(seed.files.map((f) => f.crate))];
   crateList.push(...crates);
-  crates.forEach((c, i) => crateColor.set(c, CRATE_COLORS[i % CRATE_COLORS.length]));
+  const size = new Map<string, number>();
+  for (const f of seed.files) size.set(f.crate, (size.get(f.crate) ?? 0) + 1);
+  const ranked = [...crates].sort((a, b) => size.get(b)! - size.get(a)! || a.localeCompare(b));
+  ranked.forEach((c, i) => crateColor.set(c, i < CRATE_COLORS.length ? CRATE_COLORS[i] : CRATE_NEUTRAL));
   const maxRisk = Math.max(...seed.files.map(risk));
   seed.files.forEach((f) => {
     const ci = crates.indexOf(f.crate);
@@ -442,6 +463,20 @@ function draw() {
   const intro = introStart < 0 || !motion() ? 1e9 : now - introStart;
   const introEdges = clamp01((intro - 900) / 1100);
   const lerp = motion() ? 0.14 : 1;
+  const breathe = motion() && intro > INTRO_MS + 1400 ? clamp01((1 - alpha * 8)) : 0;
+
+  // parallax dust: screen-space specks that move slower than the graph when the camera pans/zooms
+  {
+    const W = w + 80, H = h + 80;
+    ctx.fillStyle = "#9fb6d1";
+    for (const d of dust) {
+      let x = (d.x * W + view.x * d.z + (motion() ? now * 0.004 * d.z : 0)) % W; if (x < 0) x += W;
+      let y = (d.y * H + view.y * d.z) % H; if (y < 0) y += H;
+      ctx.globalAlpha = d.a * (motion() ? 0.75 + 0.25 * Math.sin(now / 1700 + d.x * 40) : 1);
+      ctx.fillRect(x - 40, y - 40, d.r, d.r);
+    }
+    ctx.globalAlpha = 1;
+  }
 
   // per-frame node state: intro flight, highlight fade, lesson birth / supersession
   for (const n of nodes) {
@@ -449,7 +484,14 @@ function draw() {
     n.appear = t;
     n.px = n.ix + (n.x - n.ix) * t;
     n.py = n.iy + (n.y - n.iy) * t;
-    const target = highlight ? (highlight.has(n.id) ? (soft?.has(n.id) ? 0.42 : 1) : 0.09) : 1;
+    if (breathe) {
+      // idle "breathing": each node drifts on its own slow, tiny orbit once the layout has settled
+      const ph = n.r * 1.7 + n.x * 0.013;
+      n.px += Math.sin(now / 2300 + ph) * 0.9 * breathe;
+      n.py += Math.cos(now / 2900 + ph * 1.3) * 0.9 * breathe;
+    }
+    let target = highlight ? (highlight.has(n.id) ? (soft?.has(n.id) ? 0.42 : 1) : 0.09) : 1;
+    if (hoverNb && !hoverNb.has(n.id)) target *= highlight ? 0.7 : 0.38;
     n.vis += (target - n.vis) * lerp;
     if (n.kind === "lesson") {
       const tb = lessonVisible(n) ? 1 : 0;
@@ -466,7 +508,7 @@ function draw() {
   ctx.globalCompositeOperation = "lighter";
   const cl = crateClusters();
   for (const c of cl) {
-    if (c.n < 3) continue;
+    if (c.n < 3 || c.color === CRATE_NEUTRAL) continue;
     const a = (highlight ? 0.035 : 0.085) * introEdges;
     if (a <= 0.001) continue;
     const g = sprite("glow", c.color);
@@ -490,8 +532,9 @@ function draw() {
     const p = start === undefined ? -1 : motion() ? clamp01((now - start) / 750) : 1;
     if (p > 0) { hotGlow.push(e); if (e.kind !== "imports") continue; }
     const f = Math.min(e.a.vis, e.b.vis);
-    const base = e.kind === "imports" ? 0.13 : e.kind === "cochange" ? (e.hidden ? 0.42 : 0.3) : 0.55;
-    const a = base * Math.pow(f, 1.4) * la * introEdges * Math.min(e.a.appear, e.b.appear);
+    const touch = !!hover && (e.a === hover || e.b === hover);
+    const base = (e.kind === "imports" ? 0.13 : e.kind === "cochange" ? (e.hidden ? 0.42 : 0.3) : 0.55) * (touch ? 3.4 : 1);
+    const a = Math.min(0.9, base * Math.pow(f, 1.4) * la * introEdges * Math.min(e.a.appear, e.b.appear));
     if (a < 0.008) continue;
     ctx.globalAlpha = a;
     ctx.lineWidth = (e.kind === "imports" ? 0.8 : 1) / k;
@@ -649,6 +692,21 @@ function draw() {
     ctx.lineWidth = (3 * (1 - t) + 0.5) / k;
     ctx.beginPath(); ctx.arc(n.px, n.py, n.r + (4 + 60 * easeOut(t)) / k, 0, Math.PI * 2); ctx.stroke();
   }
+  if (hover && hover.appear > 0.5) {
+    const n = hover;
+    const t = motion() ? easeOut(clamp01((now - hoverAt) / 260)) : 1;
+    const r = n.r * (n.kind === "lesson" ? 0.75 : 1) + (3 + 3 * t) / k;
+    ctx.globalCompositeOperation = "lighter";
+    ctx.globalAlpha = 0.5 * t;
+    const g = sprite("glow", n.kind === "lesson" ? "#ff5c7a" : n.color);
+    const s = r * 5;
+    ctx.drawImage(g, n.px - s / 2, n.py - s / 2, s, s);
+    ctx.globalCompositeOperation = "source-over";
+    ctx.globalAlpha = 0.95 * t;
+    ctx.strokeStyle = "#ffffff";
+    ctx.lineWidth = 1.5 / k;
+    ctx.beginPath(); ctx.arc(n.px, n.py, r, 0, Math.PI * 2); ctx.stroke();
+  }
   if (rowHover) {
     const n = byId.get(rowHover);
     if (n) {
@@ -760,7 +818,7 @@ function drawLabels(w: number, h: number, cl: ReturnType<typeof crateClusters>, 
   if (!highlight) {
     ctx.font = "700 10px Inter, system-ui, sans-serif";
     for (const c of cl) {
-      if (c.n < 4) continue;
+      if (c.n < 4 || c.color === CRATE_NEUTRAL) continue;
       const name = crateName(c.crate).toUpperCase();
       const tw = ctx.measureText(name).width * 1.12;
       const sx = w / 2 + view.x + c.x * view.k - tw / 2, sy = h / 2 + view.y + (c.y - c.rad - 14) * view.k;
@@ -996,7 +1054,7 @@ function wireCanvas() {
       if (drag.moved) { view.x = drag.vx + dx; view.y = drag.vy + dy; }
       return;
     }
-    if (e.pointerType === "mouse") { hover = pick(e); showTip(hover, e); }
+    if (e.pointerType === "mouse") { setHover(pick(e)); showTip(hover, e); }
   });
   const end = (e: PointerEvent, cancelled: boolean) => {
     if (!pts.delete(e.pointerId)) return;
@@ -1014,12 +1072,12 @@ function wireCanvas() {
     if (!d || d.moved || cancelled) return;
     const touch = e.pointerType !== "mouse";
     const n = pick(e, touch ? 12 : 4);
-    if (touch) { hover = n; showTip(n, e); }
+    if (touch) { setHover(n); showTip(n, e); }
     clickNode(n, e.shiftKey);
   };
   canvas.addEventListener("pointerup", (e) => end(e, false));
   canvas.addEventListener("pointercancel", (e) => end(e, true));
-  canvas.addEventListener("pointerleave", (e) => { if (e.pointerType === "mouse" && !drag) { hover = null; tooltip.hidden = true; } });
+  canvas.addEventListener("pointerleave", (e) => { if (e.pointerType === "mouse" && !drag) { setHover(null); tooltip.hidden = true; } });
   canvas.addEventListener("wheel", (e) => {
     e.preventDefault();
     viewTarget = null;
@@ -1115,7 +1173,8 @@ function render(r: Result) {
     announce("result", `Query error: ${r.error.split("\n")[0]}`);
     return;
   }
-  resultMetaEl.innerHTML = `<span class="rm-rows"><b>${r.rows.length}</b> ${r.rows.length === 1 ? "row" : "rows"}</span><span class="rm-ms" title="wall-clock time of db.execute() in this tab">⚡ ${r.ms.toFixed(2)} ms in WASM</span>`;
+  resultMetaEl.innerHTML = `<span class="rm-rows"><b data-to="${r.rows.length}">${r.rows.length}</b> ${r.rows.length === 1 ? "row" : "rows"}</span><span class="rm-ms" title="wall-clock time of db.execute() in this tab">⚡ <b data-to="${r.ms}" data-dp="2">${r.ms.toFixed(2)}</b> ms in WASM</span>`;
+  tickTo(resultMetaEl, 520);
   resultMetaEl.classList.remove("flash"); void resultMetaEl.offsetWidth; resultMetaEl.classList.add("flash");
   timingEl.className = "timing";
   timingEl.textContent = `${r.rows.length} rows · ${r.ms.toFixed(2)} ms${r.engineMs !== undefined ? ` (engine ${r.engineMs.toFixed(2)} ms)` : ""}`;
@@ -1291,6 +1350,7 @@ function updateAsOfLabel() {
   const d = new Date(DAY0 + Number(asOfInput.value) * 86400000);
   asOf = d.toISOString().slice(0, 10);
   $("asof-label").textContent = Number(asOfInput.value) === Number(asOfInput.max) ? `${asOf} (now)` : asOf;
+  asOfInput.style.setProperty("--fill", `${((Number(asOfInput.value) / Number(asOfInput.max)) * 100).toFixed(1)}%`);
   const cur = document.getElementById("spark-cur");
   if (cur) {
     const x = ((Number(asOfInput.value) + 0.5) / (Number(asOfInput.max) + 1)) * 320;
@@ -1795,14 +1855,16 @@ const STEPS: Step[] = [
   },
 ];
 
+const CHAPTERS = ["The graph", "Hotspots", "Blast radius", "Hidden trap", "Mined memory", "Review", "Time travel", "Recall", "Your turn"];
 function renderStory() {
   if (storyIdx < 0) { storyEl.hidden = true; return; }
   const s = STEPS[storyIdx];
   storyEl.hidden = false;
-  storyEl.innerHTML = `<div class="story-head"><span class="story-n">${storyIdx + 1} / ${STEPS.length}</span>
-    <span class="story-ctl"><button data-s="prev" title="Back (←)" aria-label="Previous step"${storyIdx === 0 ? " disabled" : ""}>◀</button><button data-s="pause" title="${storyPaused ? "Resume" : "Pause"}" aria-label="${storyPaused ? "Resume story" : "Pause story"}" aria-pressed="${storyPaused}">${storyPaused ? "▶" : "❚❚"}</button><button data-s="next" title="Next (→)" aria-label="Next step"${storyIdx === STEPS.length - 1 ? " disabled" : ""}>▶▶</button><button data-s="close" title="Close (Esc)" aria-label="Close story">✕</button></span></div>
+  storyEl.innerHTML = `<div class="story-head"><span class="story-n"><b>${String(storyIdx + 1).padStart(2, "0")}</b><span class="story-of"> / ${String(STEPS.length).padStart(2, "0")}</span></span><span class="story-ch">${CHAPTERS[storyIdx] ?? ""}</span>
+    <span class="story-ctl"><button data-s="prev" title="Back (←)" aria-label="Previous step"${storyIdx === 0 ? " disabled" : ""}>◀</button><button data-s="pause" title="${storyPaused ? "Resume" : "Pause"}" aria-label="${storyPaused ? "Resume story" : "Pause story"}" aria-pressed="${storyPaused}"${s.ms ? "" : " disabled"}>${storyPaused ? "▶" : "❚❚"}</button><button data-s="next" title="Next (→)" aria-label="Next step"${storyIdx === STEPS.length - 1 ? " disabled" : ""}>▶▶</button><button data-s="close" title="Close (Esc)" aria-label="Close story">✕</button></span></div>
     <h3>${s.title}</h3><p>${typeof s.text === "function" ? s.text() : s.text}</p>
-    <div class="story-bar" aria-hidden="true">${STEPS.map((_, j) => j < storyIdx ? '<span class="done"></span>' : j > storyIdx ? "<span></span>" : `<span class="cur"><i style="animation-duration:${s.ms}ms;${storyPaused || !s.ms ? "animation-play-state:paused;" : ""}${s.ms ? "" : "width:100%;animation:none"}"></i></span>`).join("")}</div>`;
+    <div class="story-bar" aria-hidden="true">${STEPS.map((_, j) => j < storyIdx ? '<span class="done"></span>' : j > storyIdx ? "<span></span>" : `<span class="cur"><i style="animation-duration:${s.ms}ms;${storyPaused || !s.ms ? "animation-play-state:paused;" : ""}${s.ms ? "" : "width:100%;animation:none"}"></i></span>`).join("")}</div>
+    <div class="story-keys" aria-hidden="true"><span><kbd>←</kbd><kbd>→</kbd> step</span>${s.ms ? `<span><kbd>Space</kbd> ${storyPaused ? "resume" : "pause"}</span>` : ""}<span><kbd>Esc</kbd> close</span></div>`;
   storyEl.querySelectorAll<HTMLButtonElement>("[data-s]").forEach((b) => b.addEventListener("click", () => {
     const a = b.dataset.s;
     storyFocus = a ?? null;
@@ -1865,6 +1927,30 @@ function hideHero() {
   window.setTimeout(() => { heroEl.hidden = true; }, motion() ? 650 : 0);
 }
 
+/** Quick count-up for small result numbers (`[data-to]`, optional `data-dp` decimals). */
+function tickTo(root: HTMLElement, ms: number) {
+  if (!motion()) return;
+  const els = [...root.querySelectorAll<HTMLElement>("[data-to]")];
+  const t0 = performance.now();
+  const step = () => {
+    const t = clamp01((performance.now() - t0) / ms), k = 1 - Math.pow(1 - t, 3);
+    for (const e of els) { const v = Number(e.dataset.to) * k, dp = Number(e.dataset.dp ?? 0); e.textContent = dp ? v.toFixed(dp) : String(Math.round(v)); }
+    if (t < 1) requestAnimationFrame(step);
+  };
+  step();
+}
+
+/** A small toast at the bottom of the screen. */
+let toastTimer: number | undefined;
+function toast(msg: string) {
+  let el = document.getElementById("toast");
+  if (!el) { el = document.createElement("div"); el.id = "toast"; el.className = "toast"; el.setAttribute("role", "status"); document.body.appendChild(el); }
+  el.innerHTML = msg;
+  el.classList.remove("show"); void el.offsetWidth; el.classList.add("show");
+  window.clearTimeout(toastTimer);
+  toastTimer = window.setTimeout(() => el!.classList.remove("show"), 1900);
+}
+
 /** Tick every `[data-count]` inside `root` from 0 to its value. */
 function countUp(root: HTMLElement, ms = 1400, delay = 0) {
   const els = [...root.querySelectorAll<HTMLElement>("[data-count]")];
@@ -1895,6 +1981,7 @@ async function main() {
     const edgesN = Number(must("MATCH ()-[r]->() RETURN count(r) AS n").rows[0].n);
     bootEl.textContent = `WASM ready · ${tInit.toFixed(0)} ms init · ${tHydrate.toFixed(0)} ms hydrate`;
     bootEl.className = "boot ok";
+    document.body.classList.add("ready");
     const fs = seed.meta.full_store;
     statsEl.innerHTML = `<span class="st-live"><i aria-hidden="true"></i>live in this tab</span> <b data-count="${nodesN}">${nodesN}</b> nodes · <b data-count="${edgesN}">${edgesN}</b> edges<br/><span class="st-full">full <code>data/relate-repo.rl</code>: <b data-count="${fs.nodes}">${fs.nodes.toLocaleString()}</b> nodes · <b data-count="${fs.edges}">${fs.edges.toLocaleString()}</b> edges</span>`;
     buildGraph();
@@ -1929,6 +2016,7 @@ async function main() {
       const done = (label: string) => {
         copyBtn.textContent = label;
         copyBtn.classList.add("done");
+        if (label.startsWith("Copied")) toast(`<i aria-hidden="true">✓</i> Cypher copied to clipboard`);
         window.clearTimeout(copyTimer);
         copyTimer = window.setTimeout(() => { copyBtn.textContent = "Copy"; copyBtn.classList.remove("done"); }, 1600);
       };
@@ -1975,6 +2063,7 @@ async function main() {
       if (e.key === "ArrowRight") goStep(Math.min(STEPS.length - 1, storyIdx + 1));
       else if (e.key === "ArrowLeft") goStep(Math.max(0, storyIdx - 1));
       else if (e.key === "Escape") stopStory();
+      else if (e.key === " " && STEPS[storyIdx].ms && !(e.target as HTMLElement).closest("button")) { e.preventDefault(); storyPaused = !storyPaused; goStep(storyIdx, !storyPaused); }
     });
     // re-lay the table when its column width changes (resize, breakpoint), without re-running the query
     let relayout = 0;
@@ -1990,6 +2079,7 @@ async function main() {
   } catch (e) {
     bootEl.textContent = "boot failed";
     bootEl.className = "boot err";
+    document.body.classList.add("ready");
     resultsEl.innerHTML = `<div class="error">${esc(String(e instanceof Error ? e.message : e))}</div>`;
     console.error(e);
   }

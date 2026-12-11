@@ -1,12 +1,39 @@
-# RepoCortex
+<p align="center">
+  <img src="docs/img/logo.svg" width="112" alt="RepoCortex logo">
+</p>
 
-**Your coding agent is about to edit a file. RepoCortex tells it what breaks, what silently changes with it, and what other agents already got wrong there, from one 24 MB Relate file with no server.**
+<h1 align="center">RepoCortex</h1>
 
-![60-second story mode: hotspots, blast radius, a hidden cross-crate trap, bi-temporal time travel and semantic recall, all running in Relate WASM](docs/img/story.gif)
+<p align="center">
+  <b>Your coding agent is about to edit a file. RepoCortex tells it what breaks, what silently changes with it, and what other agents already got wrong there, from one 24 MB Relate file with no server.</b>
+</p>
 
-<sub>The web explorer's built-in **▶ Play the guided story** (`web/`, open with `?story=1`). Every frame is a real Cypher query executed by `@relate/relate-wasm` in the browser.</sub>
+<p align="center">
+  <a href="#proof-it-works-a-backtest-on-relates-own-history"><img src="docs/img/badge-top5.svg" alt="held-out top-5: 51.9%"></a>
+  <a href="#proof-it-works-a-backtest-on-relates-own-history"><img src="docs/img/badge-lift.svg" alt="2.40x the import graph"></a>
+  <a href="#this-memory-is-real"><img src="docs/img/badge-lessons.svg" alt="106 lessons mined from git"></a>
+  <a href="#at-a-glance"><img src="docs/img/badge-graph.svg" alt="46,589 nodes, 159,477 relationships"></a>
+  <br>
+  <a href="#how-it-uses-relate"><img src="docs/img/badge-store.svg" alt="store: 24.5 MB, no server"></a>
+  <a href="#how-it-uses-relate"><img src="docs/img/badge-relate.svg" alt="built on Relate 1.6 .rl"></a>
+  <a href="#browser-explorer-relaterelate-wasm-zero-server"><img src="docs/img/badge-wasm.svg" alt="browser: Relate WASM"></a>
+  <a href="#mcp-plug-it-into-claude-code-or-any-mcp-host"><img src="docs/img/badge-mcp.svg" alt="MCP: 8 tools over stdio"></a>
+  <a href="LICENSE"><img src="docs/img/badge-license.svg" alt="license: Apache-2.0"></a>
+</p>
 
-### Try it in 60 seconds
+<p align="center">
+  <img src="docs/img/story.gif" width="900" alt="60-second story mode: hotspots, blast radius, a hidden cross-crate trap, bi-temporal time travel and semantic recall, all running in Relate WASM">
+  <br>
+  <sub>The web explorer's built-in <b>▶ Play the guided story</b> (<code>web/</code>, open with <code>?story=1</code>). Every frame is a real Cypher query executed by <code>@relate/relate-wasm</code> in the browser.</sub>
+</p>
+
+- 💥 **Finds the traps the import graph can't see.** Before an edit it unions `IMPORTS`, `CALLS` and git co-change. On Relate it flags two files in another crate that changed together with `plan_node/mod.rs` **13 and 12 times** with no import or call between them.
+- 🎯 **Proven on held-out history.** On Relate's last 60 real commits it puts the file you forgot in the top 5 **51.9%** of the time: **2.40× the import graph**, with weights frozen on older commits.
+- 🧠 **Memory that is real and knows when it was wrong.** **106 lessons mined from git** (reverts, fix-ups, missed partners), bi-temporal supersession in one transaction, all in **46,589 nodes / 159,477 relationships** of a single **24.5 MB** `.rl` file, also running in the browser on Relate WASM.
+
+---
+
+## Try it in 60 seconds
 
 ```bash
 cargo build --release && ./target/release/repocortex demo     # narrated tour on the committed store
@@ -22,9 +49,15 @@ cd ~/code/your-repo && repocortex init
 
 `init` indexes the repository into `.repocortex/cortex.rl` (Rust, Python, TS/JS + git history, usually a few seconds), prints its risk hotspots, and wires it into Claude Code: an `mcpServers.repocortex` entry in `.mcp.json` and a pre-edit hook in `.claude/settings.json`. Existing servers, hooks and settings are merged, never overwritten, and rerunning it is idempotent. `--no-config` only indexes.
 
-### The moment it pays off
+---
+
+## The moment it pays off
 
 An agent is about to change `relate/src/plan_node/mod.rs`, the code that produces Relate's EXPLAIN/PROFILE plans in [relatedb/relate](https://github.com/relatedb/relate). The import graph names its 200+ dependents. It does **not** show that `relate-model/src/plan_wire.rs` and `plan_keys.rs`, in another crate with no import or call between them, had to change in the same commit **13 and 12 times** over the last month: they decode and key the plan wire format that `plan_node` emits. RepoCortex mines that from git, flags both as **hidden traps**, and attaches the warning another agent recorded there:
+
+<p align="center">
+  <img src="docs/img/shot-trap.png" width="900" alt="Web explorer, story step 4: the hidden trap plan_wire.rs ⇄ plan_node/mod.rs, 13 commits together, 0 IMPORTS, 0 CALLS, with the agent warning attached">
+</p>
 
 ```text
 $ repocortex query blast-radius relate/relate/src/plan_node/mod.rs
@@ -44,11 +77,11 @@ $ repocortex query blast-radius relate/relate/src/plan_node/mod.rs
   ⏱  ~100–170 ms on Relate
 ```
 
-That warning is not invented. `repocortex mine` read Relate's own history and found the miss that backs it: commit `e0b6ad7f` changed `plan_node/mod.rs` but not `plan_keys.rs`, and 27 hours later `33809c47` (LABS-401) had to change `plan_keys.rs` after all. The store holds **106 lessons mined from real git history** (reverts, fix-ups that followed a change, missed partners, ticket arcs, churn), each with commit shas, dates, authors and the release note it rests on, plus 16 hand-written demo lessons marked `source: "seed"`. No LLM writes them; see [docs/MEMORY.md](docs/MEMORY.md).
+That warning is not invented: it is [backed by a real miss in Relate's history](#this-memory-is-real).
 
-When that agent later learns something better, it records a correction. Relate closes the old belief and links `SUPERSEDES` in the same transaction, and the filtered vector index makes sure the outdated advice never comes back in recall.
+---
 
-### Proof it works: a backtest on Relate's own history
+## Proof it works: a backtest on Relate's own history
 
 For each of the last 60 real commits, hide one changed file and ask "what did I forget?" from the rest. Co-change statistics are rebuilt only from commits *before* the one being tested. The ranker is 200 LambdaRank boosted trees over 18 features (import share, degree-normalised import walk, calls, co-change share and Jaccard, path topic and name overlap, directory proximity, recent churn, test pairing, ...), trained by a small dependency-free trainer in [`src/review/boost.rs`](src/review/boost.rs) **only on commits 61–300**, then frozen. The newest 60 commits never touched a feature choice or a parameter (`repocortex query backtest --fit` reproduces the shipped model bit for bit).
 
@@ -68,11 +101,16 @@ $ repocortex query backtest
   2.40× the import graph alone at top-5, +17.9 pts over the v1 ranker, +5.3 pts over the v2 linear ranker.
 ```
 
-**51.9% top-5 and 66.5% top-10 on held-out commits: 2.40× the import graph, +17.9 points over v1.** It beats the linear v2 in all five older held-out windows on the other side of the fit data (`--skip 300`).
+> **51.9% top-5 and 66.5% top-10 on held-out commits: 2.40× the import graph, +17.9 points over v1.** It beats the linear v2 in all five older held-out windows on the other side of the fit data (`--skip 300`).
 
-#### Shouldn't it be higher? The ceiling
+### Shouldn't it be higher? The ceiling
 
-The same command measures what history could possibly know:
+- **12% of forgotten files are brand-new**, created in that very commit. No history can predict a file that does not exist yet. (Its hits lean on today's import graph, so the honest number for existing files is **51.5% top-5**.)
+- **The hidden file is in the candidate set 99.2% of the time**, so recall is not capped by search. What remains is ordering among many equally plausible siblings: half the trials come from 11–20-file commits that sweep a whole subsystem, where the clues point at dozens of neighbours.
+- Ideas that would push the number up by peeking (a "no history" flag, future commits, the commit message that may name the file) were measured and rejected. Full write-up: [docs/RANKING.md](docs/RANKING.md). Remaining caveats: the import graph and path vocabulary come from the current index (shared by every baseline), the history covers one month, and the shipped model is Relate's default for other repos (`--fit` retrains it).
+
+<details>
+<summary><b>The ceiling table</b>: the same command measures what history could possibly know</summary>
 
 ```text
   How high can it go? Every trial of the first window, by what history could know
@@ -86,15 +124,51 @@ The same command measures what history could possibly know:
   Hits on brand-new files lean on today's import graph, which already knows the file.
 ```
 
-- **12% of forgotten files are brand-new**, created in that very commit. No history can predict a file that does not exist yet. (Its hits lean on today's import graph, so the honest number for existing files is **51.5% top-5**.)
-- **The hidden file is in the candidate set 99.2% of the time**, so recall is not capped by search. What remains is ordering among many equally plausible siblings: half the trials come from 11–20-file commits that sweep a whole subsystem, where the clues point at dozens of neighbours.
-- Ideas that would push the number up by peeking (a "no history" flag, future commits, the commit message that may name the file) were measured and rejected. Full write-up: [docs/RANKING.md](docs/RANKING.md). Remaining caveats: the import graph and path vocabulary come from the current index (shared by every baseline), the history covers one month, and the shipped model is Relate's default for other repos (`--fit` retrains it).
+</details>
 
-### Three ways it reaches an agent
+---
 
-- **Before an edit, automatically: a Claude Code hook.** `repocortex hook` reads the `PreToolUse` event for `Edit`/`Write` and returns `additionalContext`: what depends on the file, its hidden co-change partners and every active agent lesson. The agent sees it before it writes a line. Unknown files and bad input exit silently, so the hook can never break a session. Drop [`examples/claude-code-settings.json`](examples/claude-code-settings.json) into `.claude/settings.json`.
-- **Before a commit: `repocortex query review`.** It diffs the working tree (or `--git A..B`, or explicit files) and lists co-change partners missing from the change, hidden ones first, plus warnings and a verdict (`OK` / `CHECK` / `REVIEW`). The same check is the MCP tool `review_changes`.
-- **Any time, on demand: 8 MCP tools** over stdio (below).
+## This memory is real
+
+`repocortex mine` read Relate's own history and found the miss that backs the warning above: commit `e0b6ad7f` changed `plan_node/mod.rs` but not `plan_keys.rs`, and 27 hours later `33809c47` (LABS-401) had to change `plan_keys.rs` after all. The store holds **106 lessons mined from real git history** (reverts, fix-ups that followed a change, missed partners, ticket arcs, churn), each with commit shas, dates, authors and the release note it rests on, plus 16 hand-written demo lessons marked `source: "seed"`. No LLM writes them; see [docs/MEMORY.md](docs/MEMORY.md).
+
+When that agent later learns something better, it records a correction. Relate closes the old belief and links `SUPERSEDES` in the same transaction, and the filtered vector index makes sure the outdated advice never comes back in recall.
+
+<table>
+  <tr>
+    <td width="50%"><img src="docs/img/shot-mined.png" alt="Story step 5, This memory is real: 106 lessons mined from git with their commits, including the missed partner e0b6ad7 / 33809c4"></td>
+    <td width="50%"><img src="docs/img/shot-timetravel.png" alt="Story step 7, time travel: beliefs as of a date, with lessons closed by later history and linked by SUPERSEDES"></td>
+  </tr>
+  <tr>
+    <td align="center"><sub><b>Mined, not generated:</b> every lesson links to the commits behind it.</sub></td>
+    <td align="center"><sub><b>Time travel:</b> what did agents believe on any day, and what corrected it.</sub></td>
+  </tr>
+</table>
+
+### What it answers before an agent touches a file
+
+Coding agents (Claude Code, Cursor, Codex, ...) work on large repositories with almost no memory and very little sense of structure. They edit a file without knowing which files depend on it, or that a file in another crate has changed together with it every time even though neither imports the other. They also repeat mistakes another agent already found and wrote up, or keep acting on a note that was later corrected.
+
+1. **What breaks?** (`blast_radius`) is a multi-hop walk over static `IMPORTS`, behavioural `CALLS`, and historical `CO_CHANGED_WITH` coupling mined from git. It flags **hidden traps**: files that always change together but have no static edge between them.
+2. **What do we already know?** (`recall_lessons`) is semantic recall over the lessons agents have recorded. It runs as Relate's native filtered vector search, so superseded beliefs are dropped inside the index scan. Results are re-ranked by graph distance to the file being edited.
+3. **What changed in our understanding?** (`record_lesson`, `lesson_history`) is bi-temporal memory. A new lesson in the same `(file, slot)` closes the old one (`closedAt`, `validTo`) and links `(new)-[:SUPERSEDES]->(old)` in **one transaction**. Agents always see the current belief, and the full audit trail stays queryable, including "what did we believe on Nov 25?" (`--as-of 2026-11-25`).
+
+There is also `risk_hotspots` (churn × fan-in × call-in × coupling × active warnings), `why_coupled` (the commits behind a co-change edge), `search_symbols` (semantic code search) and `timeline`.
+
+---
+
+## How it uses Relate
+
+- **Mode: single file**: `Database::open("data/relate-repo.rl")`, the Relate `.rl` bundle, for the CLI, the MCP server and the concurrency harness. The same graph is also hydrated into **`@relate/relate-wasm`** in the browser.
+- **Why this mode:**
+  - **The memory lives with the code.** The `.rl` is one 24 MB file committed next to the source, so `git clone` gives every agent and every judge the same topology and the same memory. There is no database server to provision and no connection string.
+  - **Durable and transactional.** Writes go through Relate's fsynced WAL with Parquet checkpoints. After bulk indexing, RepoCortex compacts the bundle with `Database::clone` (snapshot + empty WAL). That took the store from 96 MB to about 24 MB.
+  - **Multi-agent, one process.** Agent threads share one `Arc<Database>`, each with its own `db.connect()`. Reads are MVCC snapshots. Writes are optimistic and serialize at WAL append. A write-write race comes back as the typed `Error::Conflict` (`error_info(e).retryable`), which RepoCortex rolls back and retries with exponential backoff.
+  - **Interoperable.** The official `relate` CLI and `relate serve --mcp stdio --read-only` open the exact same file (see `.mcp.json`).
+- **Bi-temporal lessons.** `validFrom`/`validTo` record when a lesson was true of the code. `recordedAt`/`closedAt` record when agents believed it. Supersession runs in one transaction. The `File` node doubles as a **conflict anchor** (`memory_version += 1`), so two agents racing on the same file get a retryable conflict instead of a write skew that would leave two "active" beliefs. The swarm bench checks this: at most 1 active lesson per `(file, slot)`.
+- **Filtered vector index.** `CREATE VECTOR INDEX lesson_embedding FOR (l:Lesson) ON (l.embedding) WITH [l.closedAt]` declares `closedAt` as a filterable property. Recall then runs `SEARCH l IN (VECTOR INDEX lesson_embedding FOR vector($q, 256, FLOAT32) WHERE l.closedAt IS NULL LIMIT $k) SCORE AS score`, which filters *inside* the top-k scan, so superseded beliefs can't push active ones out of the window. A second index on `Symbol.embedding WITH [s.kind]` powers semantic symbol search.
+- **Constraints and indexes.** Uniqueness on `File.path`, `Symbol.id` (`path::name::line`), `Commit.sha`, `Author.name`, `Episode.id`, `Lesson.id`. Range indexes on `Lesson.slot` and `Symbol.name`.
+- **Embeddings without API keys.** [`src/embed.rs`](src/embed.rs) is a pure-Rust, deterministic, 256-dim L2-normalized code-aware embedder: camelCase/snake_case tokenization, a code-jargon synonym map, character 3-grams and signed FNV-1a feature hashing. It has no ONNX and no C++. [`web/src/embed.ts`](web/src/embed.ts) is a bit-for-bit port (parity check: cosine ≥ 0.9999999 against the Rust binary), so the browser can run real vector search against the exported FLOAT32 vectors.
 
 ### At a glance
 
@@ -114,54 +188,44 @@ The committed store [`data/relate-repo.rl`](data/relate-repo.rl) indexes **relat
 | End to end | CLI or hook process including a cold open of the 24 MB store: **~0.8–0.9 s**. Full numbers: [docs/BENCHMARKS.md](docs/BENCHMARKS.md) |
 | Browser | 9.5 MB Relate WASM boots in **~90 ms** and loads the 504-node core subgraph in **~230 ms**. All Cypher runs client-side in 1–35 ms |
 
-## Use case
-
-Coding agents (Claude Code, Cursor, Codex, ...) work on large repositories with almost no memory and very little sense of structure. They edit a file without knowing which files depend on it, or that a file in another crate has changed together with it every time even though neither imports the other. They also repeat mistakes another agent already found and wrote up, or keep acting on a note that was later corrected.
-
-RepoCortex answers three questions before an agent touches a file:
-
-1. **What breaks?** (`blast_radius`) is a multi-hop walk over static `IMPORTS`, behavioural `CALLS`, and historical `CO_CHANGED_WITH` coupling mined from git. It flags **hidden traps**: files that always change together but have no static edge between them.
-2. **What do we already know?** (`recall_lessons`) is semantic recall over the lessons agents have recorded. It runs as Relate's native filtered vector search, so superseded beliefs are dropped inside the index scan. Results are re-ranked by graph distance to the file being edited.
-3. **What changed in our understanding?** (`record_lesson`, `lesson_history`) is bi-temporal memory. A new lesson in the same `(file, slot)` closes the old one (`closedAt`, `validTo`) and links `(new)-[:SUPERSEDES]->(old)` in **one transaction**. Agents always see the current belief, and the full audit trail stays queryable, including "what did we believe on Nov 25?" (`--as-of 2026-11-25`).
-
-There is also `risk_hotspots` (churn × fan-in × call-in × coupling × active warnings), `why_coupled` (the commits behind a co-change edge), `search_symbols` (semantic code search) and `timeline`.
+<details>
+<summary><b>The graph model</b>: labels, relationships and properties</summary>
 
 **Relationships modeled:** `(:File)-[:CONTAINS]->(:Symbol)`, `(:File)-[:IMPORTS]->(:File)`, `(:Symbol)-[:CALLS]->(:Symbol)`, `(:File)-[:CO_CHANGED_WITH {count, confidence}]->(:File)`, `(:Commit)-[:MODIFIED]->(:File)`, `(:Author)-[:AUTHORED]->(:Commit)`, `(:Episode)-[:TOUCHED]->(:File)`, `(:Lesson)-[:FROM]->(:Episode)`, `(:Lesson)-[:APPLIES_TO]->(:File|:Symbol)`, `(:Lesson)-[:SUPERSEDES]->(:Lesson)`.
 
-## How it uses Relate
+```text
+(:Author)-[:AUTHORED]->(:Commit)-[:MODIFIED]->(:File)<-[:CO_CHANGED_WITH {count, confidence}]-(:File)
+                                                 │  ▲
+                                       CONTAINS  │  │ IMPORTS
+                                                 ▼  │
+                     (:Symbol {embedding: VECTOR<FLOAT32>(256)})-[:CALLS]->(:Symbol)
+                                                 ▲
+                                  APPLIES_TO     │
+(:Episode {agent_id, session})<-[:FROM]-(:Lesson {slot, validFrom, validTo, recordedAt, closedAt,
+     │                                            embedding: VECTOR<FLOAT32>(256)})
+     └─[:TOUCHED]->(:File)                          │  ▲
+                                                    └──┘ SUPERSEDES (new → old)
+```
 
-- **Mode: single file**: `Database::open("data/relate-repo.rl")`, the Relate `.rl` bundle, for the CLI, the MCP server and the concurrency harness. The same graph is also hydrated into **`@relate/relate-wasm`** in the browser.
-- **Why this mode:**
-  - **The memory lives with the code.** The `.rl` is one 24 MB file committed next to the source, so `git clone` gives every agent and every judge the same topology and the same memory. There is no database server to provision and no connection string.
-  - **Durable and transactional.** Writes go through Relate's fsynced WAL with Parquet checkpoints. After bulk indexing, RepoCortex compacts the bundle with `Database::clone` (snapshot + empty WAL). That took the store from 96 MB to about 24 MB.
-  - **Multi-agent, one process.** Agent threads share one `Arc<Database>`, each with its own `db.connect()`. Reads are MVCC snapshots. Writes are optimistic and serialize at WAL append. A write-write race comes back as the typed `Error::Conflict` (`error_info(e).retryable`), which RepoCortex rolls back and retries with exponential backoff.
-  - **Interoperable.** The official `relate` CLI and `relate serve --mcp stdio --read-only` open the exact same file (see `.mcp.json`).
-- **What the graph models:**
+</details>
 
-  ```text
-  (:Author)-[:AUTHORED]->(:Commit)-[:MODIFIED]->(:File)<-[:CO_CHANGED_WITH {count, confidence}]-(:File)
-                                                   │  ▲
-                                         CONTAINS  │  │ IMPORTS
-                                                   ▼  │
-                       (:Symbol {embedding: VECTOR<FLOAT32>(256)})-[:CALLS]->(:Symbol)
-                                                   ▲
-                                    APPLIES_TO     │
-  (:Episode {agent_id, session})<-[:FROM]-(:Lesson {slot, validFrom, validTo, recordedAt, closedAt,
-       │                                            embedding: VECTOR<FLOAT32>(256)})
-       └─[:TOUCHED]->(:File)                          │  ▲
-                                                      └──┘ SUPERSEDES (new → old)
-  ```
+---
 
-  - **Bi-temporal lessons.** `validFrom`/`validTo` record when a lesson was true of the code. `recordedAt`/`closedAt` record when agents believed it. Supersession runs in one transaction. The `File` node doubles as a **conflict anchor** (`memory_version += 1`), so two agents racing on the same file get a retryable conflict instead of a write skew that would leave two "active" beliefs. The swarm bench checks this: at most 1 active lesson per `(file, slot)`.
-  - **Filtered vector index.** `CREATE VECTOR INDEX lesson_embedding FOR (l:Lesson) ON (l.embedding) WITH [l.closedAt]` declares `closedAt` as a filterable property. Recall then runs `SEARCH l IN (VECTOR INDEX lesson_embedding FOR vector($q, 256, FLOAT32) WHERE l.closedAt IS NULL LIMIT $k) SCORE AS score`, which filters *inside* the top-k scan, so superseded beliefs can't push active ones out of the window. A second index on `Symbol.embedding WITH [s.kind]` powers semantic symbol search.
-  - **Constraints and indexes.** Uniqueness on `File.path`, `Symbol.id` (`path::name::line`), `Commit.sha`, `Author.name`, `Episode.id`, `Lesson.id`. Range indexes on `Lesson.slot` and `Symbol.name`.
-  - **Embeddings without API keys.** [`src/embed.rs`](src/embed.rs) is a pure-Rust, deterministic, 256-dim L2-normalized code-aware embedder: camelCase/snake_case tokenization, a code-jargon synonym map, character 3-grams and signed FNV-1a feature hashing. It has no ONNX and no C++. [`web/src/embed.ts`](web/src/embed.ts) is a bit-for-bit port (parity check: cosine ≥ 0.9999999 against the Rust binary), so the browser can run real vector search against the exported FLOAT32 vectors.
+## Three ways it reaches an agent
 
-## Setup and run
+- **Before an edit, automatically: a Claude Code hook.** `repocortex hook` reads the `PreToolUse` event for `Edit`/`Write` and returns `additionalContext`: what depends on the file, its hidden co-change partners and every active agent lesson. The agent sees it before it writes a line. Unknown files and bad input exit silently, so the hook can never break a session. Drop [`examples/claude-code-settings.json`](examples/claude-code-settings.json) into `.claude/settings.json`.
+- **Before a commit: `repocortex query review`.** It diffs the working tree (or `--git A..B`, or explicit files) and lists co-change partners missing from the change, hidden ones first, plus warnings and a verdict (`OK` / `CHECK` / `REVIEW`). The same check is the MCP tool `review_changes`.
+- **Any time, on demand: 8 MCP tools** over stdio (below).
+
+<p align="center">
+  <img src="docs/img/shot-review.png" width="900" alt="Review a change in the web explorer: co-change partners of plan_node/mod.rs missing from the change, HIDDEN ones first, with their agent warnings">
+  <br>
+  <sub>The same review in the browser: <b>HIDDEN</b> partners have no import or call to anything you touched.</sub>
+</p>
 
 You need Rust (the pinned `rust-toolchain.toml` makes `rustup` fetch 1.99.1, which `relate` 1.6 requires), git and Node 20+. Everything runs offline after the first `cargo build`/`npm install`.
 
-**1. CLI on the committed store (about 60 s, mostly the first compile)**
+### CLI on the committed store (about 60 s, mostly the first compile)
 
 ```bash
 git clone <this repo> repocortex && cd repocortex
@@ -179,7 +243,9 @@ cargo build --release
 ./target/release/repocortex query cypher "MATCH (n:Lesson)-[:SUPERSEDES]->(o:Lesson) RETURN o.summary AS before, n.summary AS now"
 ```
 
-**2. MCP: plug it into Claude Code or any MCP host.** `.mcp.json` at the repo root registers both servers:
+### MCP: plug it into Claude Code or any MCP host
+
+`.mcp.json` at the repo root registers both servers:
 
 ```json
 { "mcpServers": {
@@ -195,13 +261,13 @@ printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol
   | ./target/release/repocortex mcp --db data/relate-repo.rl
 ```
 
-**3. Multi-agent concurrency bench** (scratch store, keeps `data/` clean)
+### Multi-agent concurrency bench (scratch store, keeps `data/` clean)
 
 ```bash
 ./target/release/repocortex bench-swarm --db /tmp/swarm-test.rl --agents 4 --writes-per-agent 10
 ```
 
-**4. Browser explorer (`@relate/relate-wasm`, zero server)**
+### Browser explorer (`@relate/relate-wasm`, zero server)
 
 ```bash
 cd web && npm install && npm run dev        # or: npm run build && npx vite preview
@@ -209,7 +275,7 @@ cd web && npm install && npm run dev        # or: npm run build && npx vite prev
 
 Open the printed URL and press **▶ Play the guided story** (or open `/?story=1`): a captioned, auto-advancing tour that runs each query live and zooms the graph to its result. Arrow keys step through it, Esc closes it. The page boots Relate in WebAssembly and hydrates the exported subgraph. It also offers four one-click presets (**Blast Radius**, **Hidden Co-Change Traps**, **Risk Hotspots**, **Bi-Temporal Agent Lessons**), a **review a change** panel (type files or shift-click nodes, then *What did I forget?*), a **time-travel slider** ("what did agents believe on date X", an as-of query on the bi-temporal fields), **semantic recall** (embedded in the browser, then `SEARCH … VECTOR INDEX` in WASM), and a free Cypher editor with timings. Click any file node for its symbols and active warnings; the camera zooms to its neighbourhood. `web/dist/` is a static site that deploys to GitHub Pages as-is (relative `base`).
 
-**5. Inspect the store with the official Relate CLI**
+### Inspect the store with the official Relate CLI
 
 ```bash
 relate --database data/relate-repo.rl "MATCH (n) RETURN labels(n), count(*) ORDER BY count(*) DESC"
@@ -218,20 +284,12 @@ relate info --database data/relate-repo.rl
 
 (Install: `curl -sSfL https://relatedb.ai/install.sh | bash`, or build `surfaces/relate-cli` from the Relate repo.)
 
-**6. Rebuild everything from scratch** (clone relatedb/relate → index → seed memory → mine lessons from git → export → bench → tests → CLI check → web build):
-
-```bash
-./scripts/verify.sh
-```
-
-## Where the data lives
-
-- **`data/relate-repo.rl`**: the single-file Relate store. It holds the whole topology, git history, agent memory, constraints and both vector indexes. Every CLI command, the MCP server and `relate` itself open this file.
-- **`web/public/relate-repo.seed.json`**: a ~740 KB export of the core subgraph made by `repocortex export-web` from `data/relate-repo.rl`. It has the top 124 files by risk, their top 348 symbols, `IMPORTS`, `CALLS`, `CO_CHANGED_WITH`, and every `Episode`, `Lesson` (with its FLOAT32 embedding) and `SUPERSEDES` edge. The browser hydrates it into an in-memory `RelateDb`.
-
 ---
 
-### Architecture
+## Architecture
+
+<details>
+<summary><b>File map</b>: what each module does</summary>
 
 | Path | Role |
 |---|---|
@@ -252,8 +310,31 @@ relate info --database data/relate-repo.rl
 | `tests/integration.rs` | 9 end-to-end tests on temp `.rl` files: real git fixture (Rust + Python + TS), supersession atomicity + rollback, all queries, MCP handler + stdio transport + shared-file lease behaviour, 4-thread swarm, export/compaction, review + backtest + the Claude Code hook binary |
 | `web/` | Vite + TypeScript + `@relate/relate-wasm` explorer, hand-rolled canvas force graph, no other runtime deps |
 
-### Notes and limits
+</details>
+
+<details>
+<summary><b>Where the data lives</b></summary>
+
+- **`data/relate-repo.rl`**: the single-file Relate store. It holds the whole topology, git history, agent memory, constraints and both vector indexes. Every CLI command, the MCP server and `relate` itself open this file.
+- **`web/public/relate-repo.seed.json`**: a ~740 KB export of the core subgraph made by `repocortex export-web` from `data/relate-repo.rl`. It has the top 124 files by risk, their top 348 symbols, `IMPORTS`, `CALLS`, `CO_CHANGED_WITH`, and every `Episode`, `Lesson` (with its FLOAT32 embedding) and `SUPERSEDES` edge. The browser hydrates it into an in-memory `RelateDb`.
+
+</details>
+
+<details>
+<summary><b>Notes and limits</b></summary>
 
 - Call resolution is name-based with import and qualifier hints, not type inference. Very generic method names (`new`, `get`, `iter`, ...) are only linked within a file or through an explicit `Type::` qualifier, which trades recall for precision.
 - The `.rl` bundle allows one process at a time when one of them writes (Relate ADR-0136). Run `relate-readonly` and RepoCortex's read tools together freely. Stop other holders before `record_lesson`, or point both at a directory store.
 - Re-indexing is fully deterministic in content. The bytes of the `.rl` differ between runs because of commit timestamps inside the WAL/manifest.
+
+</details>
+
+---
+
+## Rebuild everything from scratch
+
+Clone relatedb/relate → index → seed memory → mine lessons from git → export → bench → tests → CLI check → web build:
+
+```bash
+./scripts/verify.sh
+```

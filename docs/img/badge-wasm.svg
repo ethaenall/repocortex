@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="159" height="22" viewBox="0 0 159 22" role="img" aria-label="browser: Relate WASM">
+  <title>browser: Relate WASM</title>
+  <defs><linearGradient id="g" x2="0" y2="100%"><stop offset="0" stop-color="#fff" stop-opacity=".14"/><stop offset="1" stop-opacity=".12"/></linearGradient>
+  <clipPath id="r"><rect width="159" height="22" rx="5"/></clipPath></defs>
+  <g clip-path="url(#r)">
+    <rect width="60" height="22" fill="#16202b"/>
+    <rect x="60" width="99" height="22" fill="#ff4fa3"/>
+    <rect width="159" height="22" fill="url(#g)"/>
+  </g>
+  <rect x=".5" y=".5" width="158" height="21" rx="4.5" fill="none" stroke="#ffffff" stroke-opacity=".08"/>
+  <g font-family="Verdana,DejaVu Sans,Geneva,sans-serif" font-size="11" text-anchor="middle">
+    <text x="30.0" y="15" fill="#a3b1c2">browser</text>
+    <text x="109.5" y="15" fill="#0b0f14" font-weight="bold">Relate WASM</text>
+  </g>
+</svg>

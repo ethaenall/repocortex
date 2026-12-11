@@ -265,6 +265,7 @@ fn main() -> Result<()> {
                 db::init_schema(&mut c)?;
             }
             let out = mine::mine(&mut c, &repo, &opts)?;
+            eprint!("{}", render::mine_summary(&render::Style::detect_stderr(), &out));
             drop(c);
             if !dry_run {
                 database.checkpoint()?;
@@ -362,28 +363,32 @@ fn demo(path: &str) -> Result<()> {
     let database = db::open_read_only(path)?;
     let mut c = database.connect()?;
     let sty = render::Style::detect();
-    let h = |n: u8, t: &str| println!("\n{}\n", sty.bold(&sty.cyan(&format!("━━ {n}. {t} ━━"))));
-    h(1, "What is in the store");
-    println!("{}", render::render("stats", &db::stats(&mut c)?));
-    h(2, "Where will it hurt? (git churn × fan-in × agent lessons)");
+    // The backtest replays 300 commits; start it now so it overlaps steps 1-5.
+    let bt_db = database.clone();
+    let backtest = std::thread::spawn(move || -> Result<Json> { review::backtest(&mut bt_db.connect()?, 60, 5, 0) });
+    const N: usize = 7;
+    let h = |i: usize, name: &str, caption: &str| print!("{}", render::step(&sty, i, N, name, caption));
+    h(1, "What is in the store", "Code structure, git history and agent lessons in one Relate graph.");
+    print!("{}", render::render("stats", &db::stats(&mut c)?));
+    h(2, "Where will it hurt?", "Risk blends git churn, fan-in, call-in, co-change and the lessons agents left behind.");
     let hot = queries::risk_hotspots(&mut c, 8)?;
-    println!("{}", render::render("hotspots", &hot));
+    print!("{}", render::render("hotspots", &hot));
     // the code that produces every EXPLAIN/PROFILE plan: its decoders live in another crate
     let top = "relate/relate/src/plan_node/mod.rs".to_string();
-    h(3, "Before an agent edits the query-plan producer: blast radius");
-    println!("{}", render::render("blast", &queries::blast_radius(&mut c, &top, 2)?));
-    h(4, "Recall what other agents learned (vector search + graph proximity)");
-    println!("{}", render::render("recall", &queries::recall_lessons(&mut c, "is it safe to delete old WAL segments to save disk space?", None, 3)?));
-    h(5, "Before committing: what did this change forget?");
-    println!("{}", render::render("review", &review::review(&mut c, std::slice::from_ref(&top))?));
-    h(6, "Does it actually work? Backtest on the last 60 real commits");
-    println!("{}", render::render("backtest", &review::backtest(&mut c, 60, 5, 0)?));
-    h(7, "Bi-temporal audit trail: what did we believe, and when did it change?");
-    for r in db::rows(&mut c, "MATCH (n:Lesson)-[:SUPERSEDES]->(o:Lesson) RETURN o.summary AS before, n.summary AS now, n.agent_id AS agent, toString(o.closedAt) AS closedAt ORDER BY closedAt", Default::default())? {
-        println!("  {} {}", sty.dim(&render::day(&r["closedAt"])), sty.magenta(r["agent"].as_str().unwrap_or("")));
-        println!("    {} {}", sty.red("was"), render::trunc(r["before"].as_str().unwrap_or(""), 110));
-        println!("    {} {}\n", sty.green("now"), render::trunc(r["now"].as_str().unwrap_or(""), 110));
-    }
+    h(3, "Blast radius of the query-plan producer", "Before an agent edits plan_node/mod.rs: what imports, calls or co-changes with it, and which file no static analysis would flag.");
+    print!("{}", render::render("blast", &queries::blast_radius(&mut c, &top, 2)?));
+    h(4, "Recall what other agents learned", "Vector search over active lessons, re-ranked by graph proximity.");
+    print!("{}", render::render("recall", &queries::recall_lessons(&mut c, "is it safe to delete old WAL segments to save disk space?", None, 3)?));
+    h(5, "Before committing: what did this change forget?", "A change set touching only plan_node/mod.rs, checked against its co-change partners.");
+    print!("{}", render::render("review", &review::review(&mut c, std::slice::from_ref(&top))?));
+    h(6, "Does it actually work?", "Leave-one-out backtest on the last 60 real commits: hide one file, try to predict it.");
+    let pending = render::Pending::show(&sty, "replaying 300 commits in 5 windows…");
+    let bt = backtest.join().map_err(|_| anyhow::anyhow!("backtest thread panicked"))??;
+    drop(pending);
+    print!("{}", render::render("backtest", &bt));
+    h(7, "Bi-temporal audit trail", "What did we believe, and when did it change? Superseded lessons are kept, never overwritten.");
+    let rows = db::rows(&mut c, "MATCH (n:Lesson)-[:SUPERSEDES]->(o:Lesson) RETURN o.summary AS before, n.summary AS now, n.agent_id AS agent, toString(o.closedAt) AS closedAt ORDER BY closedAt", Default::default())?;
+    print!("{}", render::supersessions(&sty, &rows));
     Ok(())
 }
 
@@ -464,31 +469,35 @@ fn init(repo: &std::path::Path, rel: &str, max_commits: usize, no_config: bool, 
         std::fs::create_dir_all(dir)?;
     }
     let store_s = store.to_string_lossy().to_string();
-    println!("{} {}", sty.bold("🧠 Indexing"), sty.cyan(&repo.display().to_string()));
+    print!("{}", render::title(&sty, "Indexing", &repo.display().to_string()));
     let t = std::time::Instant::now();
     let s = indexer::index_repo(&repo, &store_s, &indexer::IndexOptions { max_commits, fresh: true })?;
     println!(
-        "   {} files · {} symbols · {} imports · {} calls · {} commits · {} co-change pairs → {} ({:.1} MB) in {:.1} s",
-        s.files, s.symbols, s.imports, s.calls, s.commits, s.co_changed, rel,
-        indexer::file_size(&store_s) as f64 / 1_048_576.0, t.elapsed().as_secs_f64()
+        "  {} files · {} symbols · {} imports · {} calls · {} commits · {} co-change pairs",
+        sty.bold(&s.files.to_string()), sty.bold(&s.symbols.to_string()), sty.bold(&s.imports.to_string()),
+        sty.bold(&s.calls.to_string()), sty.bold(&s.commits.to_string()), sty.bold(&s.co_changed.to_string())
+    );
+    println!(
+        "  {}",
+        sty.dim(&format!("→ {} ({:.1} MB) in {:.1} s", rel, indexer::file_size(&store_s) as f64 / 1_048_576.0, t.elapsed().as_secs_f64()))
     );
     if !no_config {
         let exe = std::env::current_exe()?.to_string_lossy().to_string();
         let out = repocortex::setup::install(&repo, rel, &exe, true, !no_hook)?;
         for f in out["written"].as_array().into_iter().flatten() {
-            println!("   {} {}", sty.green("wrote"), f.as_str().unwrap_or(""));
+            println!("  {} {}", sty.green("✓ wrote"), f.as_str().unwrap_or(""));
         }
     }
     let database = db::open_read_only(&store_s)?;
     let mut c = database.connect()?;
     let hot = queries::risk_hotspots(&mut c, 5)?;
-    println!("\n{}", render::render("hotspots", &hot));
-    println!("{}", sty.bold("Next:"));
-    println!("   repocortex query review --repo . --db {rel}          # before you commit");
-    println!("   repocortex query blast-radius <file> --db {rel}");
+    print!("\n{}", render::render("hotspots", &hot));
+    print!("{}", render::rule(&sty, "Next", ""));
+    println!("  {}  {}", sty.cyan(&format!("repocortex query review --repo . --db {rel}")), sty.dim("# before you commit"));
+    println!("  {}", sty.cyan(&format!("repocortex query blast-radius <file> --db {rel}")));
     if !no_config {
-        println!("   open Claude Code here: the repocortex MCP tools are listed, and every Edit gets RepoCortex context");
+        println!("  {}", sty.dim("open Claude Code here: RepoCortex MCP tools are listed; every Edit gets context"));
     }
-    println!("   add {} to .gitignore, or commit it to share the memory with your team", rel.split('/').next().unwrap_or(rel));
+    println!("  {}", sty.dim(&format!("add {} to .gitignore, or commit it to share the memory with your team", rel.split('/').next().unwrap_or(rel))));
     Ok(())
 }

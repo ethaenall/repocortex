@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="181" height="22" viewBox="0 0 181 22" role="img" aria-label="lessons mined from git: 106">
+  <title>lessons mined from git: 106</title>
+  <defs><linearGradient id="g" x2="0" y2="100%"><stop offset="0" stop-color="#fff" stop-opacity=".14"/><stop offset="1" stop-opacity=".12"/></linearGradient>
+  <clipPath id="r"><rect width="181" height="22" rx="5"/></clipPath></defs>
+  <g clip-path="url(#r)">
+    <rect width="142" height="22" fill="#16202b"/>
+    <rect x="142" width="39" height="22" fill="#ffd166"/>
+    <rect width="181" height="22" fill="url(#g)"/>
+  </g>
+  <rect x=".5" y=".5" width="180" height="21" rx="4.5" fill="none" stroke="#ffffff" stroke-opacity=".08"/>
+  <g font-family="Verdana,DejaVu Sans,Geneva,sans-serif" font-size="11" text-anchor="middle">
+    <text x="71.0" y="15" fill="#a3b1c2">lessons mined from git</text>
+    <text x="161.5" y="15" fill="#0b0f14" font-weight="bold">106</text>
+  </g>
+</svg>
