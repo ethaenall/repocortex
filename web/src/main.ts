@@ -1,7 +1,7 @@
 import init, { RelateDb } from "@relate/relate-wasm";
 import wasmUrl from "@relate/relate-wasm/relate_bg.wasm?url";
 import { parseEnvelope, type SuccessEnvelope } from "@relate/relate-wasm/envelope.js";
-import { embed } from "./embed.ts";
+import { embed, tokenize } from "./embed.ts";
 import "./style.css";
 
 // ------------------------------------------------------------------ types
@@ -21,7 +21,8 @@ interface Seed {
   episodes: { id: string; agent_id: string; session: string; task: string; recordedAt: string; file: string | null }[];
   lessons: { id: string; slot: string; summary: string; error_type: string; severity: string; validFrom: string; validTo: string | null; recordedAt: string; closedAt: string | null; file: string; episode: string; embedding: number[];
     /** Optional provenance (newer seeds): hand-written seed vs mined from git history. */
-    source?: "seed" | "git-mined" | string; commits?: string[]; author?: string }[];
+    source?: "seed" | "git-mined" | string; commits?: string[]; author?: string;
+    kind?: string; commit_dates?: string[]; authors?: string[]; evidence?: string; link?: string }[];
   supersedes: { new: string; old: string }[];
 }
 interface Result {
@@ -129,7 +130,7 @@ async function hydrate(): Promise<number> {
       ["UNWIND $rows AS r MATCH (a:File {path: r.a}) MATCH (b:File {path: r.b}) CREATE (a)-[:IMPORTS]->(b)", seed.imports],
       ["UNWIND $rows AS r MATCH (a:File {path: r.a}) MATCH (b:File {path: r.b}) CREATE (a)-[:CO_CHANGED_WITH {count: r.count, confidence: toFloat(r.confidence), hidden: r.hidden}]->(b)", seed.cochanges],
       ["UNWIND $rows AS r CREATE (e:Episode {id: r.id, agent_id: r.agent_id, session: r.session, task: r.task, recordedAt: datetime(r.recordedAt)}) WITH e, r MATCH (f:File {path: r.file}) CREATE (e)-[:TOUCHED]->(f)", seed.episodes],
-      ["UNWIND $rows AS r MATCH (f:File {path: r.file}) MATCH (e:Episode {id: r.episode}) CREATE (l:Lesson {id: r.id, slot: r.slot, summary: r.summary, error_type: r.error_type, severity: r.severity, file_path: r.file, validFrom: datetime(r.validFrom), validTo: CASE WHEN r.validTo IS NULL THEN null ELSE datetime(r.validTo) END, recordedAt: datetime(r.recordedAt), closedAt: CASE WHEN r.closedAt IS NULL THEN null ELSE datetime(r.closedAt) END, embedding: vector(r.embedding, 256, FLOAT32), source: r.source, commits: r.commits, author: r.author}) CREATE (l)-[:APPLIES_TO]->(f) CREATE (l)-[:FROM]->(e)", seed.lessons],
+      ["UNWIND $rows AS r MATCH (f:File {path: r.file}) MATCH (e:Episode {id: r.episode}) CREATE (l:Lesson {id: r.id, slot: r.slot, summary: r.summary, error_type: r.error_type, severity: r.severity, file_path: r.file, validFrom: datetime(r.validFrom), validTo: CASE WHEN r.validTo IS NULL THEN null ELSE datetime(r.validTo) END, recordedAt: datetime(r.recordedAt), closedAt: CASE WHEN r.closedAt IS NULL THEN null ELSE datetime(r.closedAt) END, embedding: vector(r.embedding, 256, FLOAT32), source: r.source, commits: r.commits, author: r.author, kind: r.kind, commit_dates: r.commit_dates, authors: r.authors, evidence: r.evidence, link: r.link}) CREATE (l)-[:APPLIES_TO]->(f) CREATE (l)-[:FROM]->(e)", seed.lessons],
       ["UNWIND $rows AS r MATCH (n:Lesson {id: r.new}) MATCH (o:Lesson {id: r.old}) CREATE (n)-[:SUPERSEDES]->(o)", seed.supersedes],
     ];
     for (const [q, rows] of load) must(q, { rows });
@@ -184,15 +185,21 @@ ORDER BY risk DESC LIMIT 12`,
   },
   lessons: {
     title: "🧠 Bi-Temporal Agent Lessons",
-    explain: "Every lesson agents recorded, <b>active</b> vs <b>superseded</b>. A correction closes the old belief (<code>closedAt</code>, <code>validTo</code>) and links <code>(new)-[:SUPERSEDES]->(old)</code> in one transaction.",
+    explain: "Every lesson in memory, <b>active</b> vs <b>superseded</b>: agent corrections and <span class=\"badge MINED\">⛏ mined from git</span> lessons from Relate's real reverts and fix-ups, each linked to its commits. A correction closes the old belief (<code>closedAt</code>, <code>validTo</code>) and links <code>(new)-[:SUPERSEDES]->(old)</code> in one transaction. Correction chains first, agent and git-mined in turn.",
     query: `MATCH (l:Lesson)-[:APPLIES_TO]->(f:File)
 OPTIONAL MATCH (newer:Lesson)-[:SUPERSEDES]->(l)
+MATCH (sib:Lesson)-[:APPLIES_TO]->(f) WHERE sib.slot = l.slot
+WITH l, f, newer, count(sib) AS chain, min(sib.validFrom) AS since
+WITH l, f, newer, chain, since,
+     COUNT { (o:Lesson) WHERE o.source = l.source AND o.closedAt IS NOT NULL
+             AND coalesce(o.kind, '') <> 'churn' AND o.validFrom < since } AS turn
 RETURN CASE WHEN l.closedAt IS NULL THEN 'ACTIVE' ELSE 'SUPERSEDED' END AS status,
        l.slot AS slot, l.summary AS lesson,
        toString(date(l.validFrom)) AS valid_from, toString(date(l.closedAt)) AS closed_at,
        newer.id AS superseded_by, f.path AS file, l.id AS id,
-       l.source AS source, l.commits AS commits, l.author AS author
-ORDER BY slot, l.recordedAt`,
+       l.source AS source, l.commits AS commits, coalesce(l.author, head(l.authors)) AS author
+ORDER BY CASE WHEN chain > 1 THEN 0 ELSE 1 END, CASE WHEN l.kind = 'churn' THEN 1 ELSE 0 END,
+         turn, l.source DESC, since, f.path, l.slot, l.recordedAt`,
     edges: ["supersedes", "applies"],
   },
 };
@@ -222,7 +229,7 @@ let hover: GNode | null = null;
 let rowHover: string | null = null;
 let alpha = 1;
 /** What the camera was last asked to frame, so it can re-fit while the layout settles and on resize. */
-let lastFocus: { ids: string[] | null; pad: number } | null = null;
+let lastFocus: { ids: string[] | null; pad: number; kMax?: number } | null = null;
 /** True once the user pans/zooms by hand: stop auto-fitting until code asks for a new focus. */
 let userMoved = false;
 const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
@@ -235,8 +242,10 @@ const bursts: { id: string; t0: number; color: string }[] = [];
 /** Dotted "no import, no call" hint drawn between two nodes before a reveal. */
 let gapHint: { a: string; b: string; until: number } | null = null;
 /** Canvas-anchored callout card. */
-let callout: { id: string; html: string; at: number } | null = null;
+let callout: { id: string; html: string; at: number; tone?: "gold" } | null = null;
 let now = 0;
+/** Wide shots with many lit nodes: only pulsed nodes get labels. */
+let quietLabels = false;
 let heroUp = false;
 let heroClearAt = 0;
 
@@ -280,7 +289,7 @@ function buildGraph() {
   for (const l of seed.lessons) {
     const f = byId.get(l.file)!;
     const n: GNode = {
-      id: l.id, kind: "lesson", label: l.slot, x: f.x + (Math.random() - 0.5) * 30, y: f.y + (Math.random() - 0.5) * 30,
+      id: l.id, kind: "lesson", label: l.source === "git-mined" && l.kind ? `⛏ ${l.kind}` : l.slot, x: f.x + (Math.random() - 0.5) * 30, y: f.y + (Math.random() - 0.5) * 30,
       vx: 0, vy: 0, r: 6, color: l.severity === "critical" ? "#ff5c7a" : "#ff8f5c", meta: l, closed: !!l.closedAt,
       vis: 1, born: 1, halo: 0, ix: 0, iy: 0, delay: 0, px: 0, py: 0, appear: 1,
     };
@@ -634,6 +643,7 @@ function draw() {
     const b = bursts[i], n = byId.get(b.id);
     const t = (now - b.t0) / 1100;
     if (!n || t >= 1) { bursts.splice(i, 1); continue; }
+    if (t < 0) continue; // scheduled for later
     ctx.globalAlpha = (1 - t) * 0.9;
     ctx.strokeStyle = b.color;
     ctx.lineWidth = (3 * (1 - t) + 0.5) / k;
@@ -697,7 +707,7 @@ function drawLabels(w: number, h: number, cl: ReturnType<typeof crateClusters>, 
   const boxes: [number, number, number, number][] = [];
   const overlaps = (bx: [number, number, number, number]) => boxes.some((b) => !(bx[2] < b[0] || bx[0] > b[2] || bx[3] < b[1] || bx[1] > b[3]));
   // node discs are obstacles too, so labels don't sit on top of other highlighted nodes
-  const max = highlight ? 24 : 14;
+  const max = quietLabels ? 0 : highlight ? 24 : 14;
   ctx.textBaseline = "middle";
   let shown = 0;
   for (const { n, p } of cand) {
@@ -711,6 +721,8 @@ function drawLabels(w: number, h: number, cl: ReturnType<typeof crateClusters>, 
     const rr = n.r * view.k + 7;
     const hh = big ? 11 : 10;
     const spots: [number, number][] = [[sx + rr, sy], [sx - rr - tw, sy], [sx - tw / 2, sy - rr - hh], [sx - tw / 2, sy + rr + hh]];
+    // the callout's leader line leaves its node to the right: put that node's label elsewhere
+    if (callout && n.id === callout.id && now >= callout.at && calloutSide(w)) spots.push(spots.shift()!);
     let placed: [number, number, number, number] | null = null, at: [number, number] = spots[0];
     for (const s of spots) {
       const box: [number, number, number, number] = [s[0] - 5, s[1] - hh, s[0] + tw + 5, s[1] + hh];
@@ -786,13 +798,15 @@ function drawGapLabel(w: number, h: number) {
 
 const calloutEl = $("callout");
 /** Wide stages pin the callout in a reserved right-hand column; narrow ones float it by the node. */
-function calloutSide(w: number) { return callout && w >= 640 ? Math.min(190, w * 0.26) : 0; }
+function calloutSide(w: number) { return callout && w >= 640 ? Math.min(296, w * 0.36) : 0; }
 function placeCallout(w: number, h: number) {
   if (!callout || now < callout.at) { if (!calloutEl.hidden) calloutEl.hidden = true; return; }
   const n = byId.get(callout.id);
   if (!n) return;
   if (calloutEl.hidden || calloutEl.dataset.id !== callout.id + callout.html.length) {
     calloutEl.innerHTML = callout.html;
+    calloutEl.className = `callout${callout.tone ? " " + callout.tone : ""}`;
+    calloutEl.style.animation = "none"; void calloutEl.offsetWidth; calloutEl.style.animation = "";
     calloutEl.dataset.id = callout.id + callout.html.length;
     calloutEl.hidden = false;
   }
@@ -814,7 +828,8 @@ function placeCallout(w: number, h: number) {
   const ex = side ? x : Math.min(Math.max(sx, x + 16), x + cw - 16), ey = side ? y + ch / 2 : (y > sy ? y : y + ch);
   const t = clamp01((now - callout.at) / 500);
   ctx.globalAlpha = 0.9 * t;
-  ctx.strokeStyle = HIDDEN_HOT;
+  const tone = callout.tone === "gold" ? "#ffd166" : HIDDEN_HOT;
+  ctx.strokeStyle = tone;
   ctx.lineWidth = 1.5;
   ctx.setLineDash([]);
   ctx.beginPath();
@@ -822,21 +837,28 @@ function placeCallout(w: number, h: number) {
   const mx = side ? sx + (ex - sx) * 0.6 : sx;
   ctx.bezierCurveTo(mx, sy, mx, ey, sx + (ex - sx) * t, sy + (ey - sy) * t);
   ctx.stroke();
-  ctx.fillStyle = HIDDEN_HOT;
+  ctx.fillStyle = tone;
   ctx.beginPath(); ctx.arc(sx, sy, 3, 0, Math.PI * 2); ctx.fill();
   ctx.globalAlpha = 1;
 }
 
 /** Animate the camera so that every node in `ids` (or the whole graph) is in view. */
-function focusOn(ids: Iterable<string> | null, pad = 70) {
-  lastFocus = { ids: ids ? [...ids] : null, pad };
+function focusOn(ids: Iterable<string> | null, pad = 70, kMax = 2.6) {
+  lastFocus = { ids: ids ? [...ids] : null, pad, kMax };
   userMoved = false;
-  fit(lastFocus.ids, pad);
+  fit(lastFocus.ids, pad, kMax);
 }
 
-function fit(ids: string[] | null, padIn: number) {
-  const list = ids ? ids.map((i) => byId.get(i)).filter((n): n is GNode => !!n) : nodes;
+function fit(ids: string[] | null, padIn: number, kMax = 2.6) {
+  let list = ids ? ids.map((i) => byId.get(i)).filter((n): n is GNode => !!n) : nodes;
   if (!list.length) return;
+  if (list.length > 24) {
+    // a few nodes flung far out by the layout must not shrink the whole picture: frame the body
+    const med = (a: number[]) => a.slice().sort((p, q) => p - q)[a.length >> 1];
+    const cx = med(list.map((n) => n.x)), cy = med(list.map((n) => n.y));
+    const cut = 2.2 * med(list.map((n) => Math.hypot(n.x - cx, n.y - cy))) + 30;
+    list = list.filter((n) => Math.hypot(n.x - cx, n.y - cy) <= cut);
+  }
   let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
   for (const n of list) { x0 = Math.min(x0, n.x - n.r); y0 = Math.min(y0, n.y - n.r); x1 = Math.max(x1, n.x + n.r); y1 = Math.max(y1, n.y + n.r); }
   const w = canvas.clientWidth, h = canvas.clientHeight;
@@ -851,14 +873,14 @@ function fit(ids: string[] | null, padIn: number) {
   const top = 46; // the stats badge
   const side = calloutSide(w); // room on the right for a pinned callout card
   const labelRoom = Math.min(110, w * 0.18); // labels hang off the right of each node
-  const k = Math.min(2.6, Math.max(0.3, Math.min((w - 2 * pad - labelRoom - side) / Math.max(x1 - x0, 1), (h - 2 * pad - bottom - top) / Math.max(y1 - y0, 1))));
+  const k = Math.min(kMax, Math.max(0.3, Math.min((w - 2 * pad - labelRoom - side) / Math.max(x1 - x0, 1), (h - 2 * pad - bottom - top) / Math.max(y1 - y0, 1))));
   viewTarget = { k, x: -((x0 + x1) / 2) * k - (labelRoom + side) / 2, y: -((y0 + y1) / 2) * k - (bottom - top) / 2 };
 }
 
 function loop() {
   frame++;
   // keep the framing honest while the force layout is still moving
-  if (!userMoved && lastFocus && alpha > 0.02 && frame % 10 === 0) fit(lastFocus.ids, lastFocus.pad);
+  if (!userMoved && lastFocus && alpha > 0.02 && frame % 10 === 0) fit(lastFocus.ids, lastFocus.pad, lastFocus.kMax);
   if (viewTarget && !motion()) { view = { ...viewTarget }; viewTarget = null; }
   if (viewTarget) {
     // critically-damped-ish glide: zoom slightly lags pan, which reads as a camera move
@@ -1009,7 +1031,7 @@ function wireCanvas() {
     view.k = k;
   }, { passive: false });
   // re-frame when the canvas changes size (window resize, breakpoint switch, story card on mobile)
-  new ResizeObserver(() => { if (!userMoved && lastFocus) fit(lastFocus.ids, lastFocus.pad); }).observe(canvas);
+  new ResizeObserver(() => { if (!userMoved && lastFocus) fit(lastFocus.ids, lastFocus.pad, lastFocus.kMax); }).observe(canvas);
 }
 
 // ------------------------------------------------------------------ results
@@ -1222,6 +1244,7 @@ function highlightFrom(r: Result, kinds?: GEdge["kind"][]) {
 
 function runInEditor(query: string, title: string, explain: string, kinds?: GEdge["kind"][], p: Record<string, unknown> = {}) {
   callout = null;
+  quietLabels = false;
   gapHint = null;
   soft = null;
   editor.value = query;
@@ -1238,7 +1261,7 @@ function setPreset(name: string | null) {
   document.querySelectorAll<HTMLButtonElement>("[data-preset]").forEach((b) => b.classList.toggle("active", b.dataset.preset === name));
 }
 
-function stopScrub() { if (asOfPlay.classList.contains("on")) setScrubbing(false); }
+function stopScrub() { ttSpot = null; if (asOfPlay.classList.contains("on")) setScrubbing(false); }
 
 function runPreset(name: string) {
   stopScrub();
@@ -1297,9 +1320,104 @@ function buildSpark() {
   updateAsOfLabel();
 }
 
-let ttPrev: { day: number; rows: Map<string, string> } | null = null;
-let ttLog: { day: string; kind: "new" | "gone" | "fix"; slot: string }[] = [];
+type Lesson = Seed["lessons"][number];
+const lessonOf = (id: string) => (byId.get(id)?.kind === "lesson" ? (byId.get(id)!.meta as unknown as Lesson) : undefined);
+const baseName = (p: string) => p.split("/").pop()!;
+/** Short, human label for a lesson: "fixup · route.rs" for mined lessons, the slot for the rest. */
+const lessonTag = (l: Lesson) => (l.kind ? `${l.kind} · ${baseName(l.file)}` : l.slot);
+/** "26 d", "27 h", "87 min" between two ISO instants. */
+function span(a: string, b: string) {
+  const m = (Date.parse(b) - Date.parse(a)) / 60000;
+  return m >= 2 * 1440 ? `${Math.round(m / 1440)} d` : m >= 120 ? `${Math.round(m / 60)} h` : `${Math.max(1, Math.round(m))} min`;
+}
+const shaLink = (sha: string) => `<a class="sha" href="${GH}${esc(sha)}" target="_blank" rel="noopener" title="${esc(sha)}">${esc(sha.slice(0, 7))}</a>`;
+const clip = (s: string, n: number) => (s.length > n ? s.slice(0, n - 1).trimEnd() + "…" : s);
+
+interface TTEv { day: string; kind: "new" | "gone" | "fix"; ids: string[]; by?: string; seq: number }
+let ttPrev: { day: number; at: string } | null = null;
+let ttLog: TTEv[] = [];
+let ttSeq = 0;
 let lastBeliefCount = 0;
+/**
+ * Story mode for the replay: the files whose beliefs get superseded are framed and lit,
+ * and the most telling supersession of a mined lesson so far is pinned in a callout.
+ */
+let ttSpot: { files: string[]; ids: Set<string>; best: { rank: number; id: string; html: string } | null } | null = null;
+
+/** Everything recorded or closed in (from, to]: catches same-day fix-up chains the day-end as-of view never sees. */
+const TT_EVENTS = `MATCH (l:Lesson)
+WHERE (l.recordedAt > datetime($from) AND l.recordedAt <= datetime($to))
+   OR (l.closedAt > datetime($from) AND l.closedAt <= datetime($to))
+OPTIONAL MATCH (n:Lesson)-[:SUPERSEDES]->(l)
+RETURN l.id AS id, n.id AS by,
+       l.closedAt IS NOT NULL AND l.closedAt > datetime($from) AND l.closedAt <= datetime($to) AS closed
+ORDER BY l.recordedAt`;
+
+function ttEvents(from: string, to: string, day: string) {
+  const rows = must(TT_EVENTS, { from, to }).rows;
+  const closed = rows.filter((x) => x.closed === true);
+  const closedIds = new Set(closed.map((x) => String(x.id)));
+  const byIds = new Set(closed.map((x) => x.by).filter(Boolean).map(String));
+  const out: TTEv[] = [];
+  // one chip per (verb, lesson tag): a same-day fix-up chain on one file is one event
+  const groups = new Map<string, TTEv>();
+  for (const x of closed) {
+    const l = lessonOf(String(x.id));
+    if (!l) continue;
+    const kind = x.by ? "fix" : "gone";
+    const key = kind + lessonTag(l);
+    const g = groups.get(key);
+    if (g) g.ids.push(l.id);
+    else { const e: TTEv = { day, kind, ids: [l.id], by: x.by ? String(x.by) : undefined, seq: 0 }; groups.set(key, e); out.push(e); }
+  }
+  const learned = rows.filter((x) => !closedIds.has(String(x.id)) && !byIds.has(String(x.id))).map((x) => String(x.id));
+  if (learned.length) out.push({ day, kind: "new", ids: learned, seq: 0 });
+  // corrections last, so they are the newest in the feed
+  out.sort((p, q) => (p.kind === "new" ? 0 : 1) - (q.kind === "new" ? 0 : 1));
+  out.forEach((e) => (e.seq = ++ttSeq));
+  return out;
+}
+
+function evHtml(e: TTEv, fresh: boolean) {
+  const l = lessonOf(e.ids[0]);
+  if (!l) return "";
+  const mined = e.kind !== "new" && l.source === "git-mined";
+  let body: string;
+  if (e.kind === "new") {
+    if (e.ids.length === 1) body = `learned <b>${esc(lessonTag(l))}</b>`;
+    else {
+      const by = new Map<string, number>();
+      e.ids.forEach((id) => { const m = lessonOf(id); const k = m?.kind ?? "seed"; by.set(k, (by.get(k) ?? 0) + 1); });
+      const top = [...by].sort((p, q) => q[1] - p[1]).slice(0, 2).map(([k, n]) => `${n} ${k}`).join(", ");
+      body = by.size === 1 ? `learned <b>${e.ids.length} ${esc([...by.keys()][0])}</b>` : `learned <b>${e.ids.length}</b> <span class="ev-s">· ${esc(top)}</span>`;
+    }
+  } else {
+    const verb = e.kind === "gone" ? "closed" : l.source === "git-mined" ? "superseded" : "corrected";
+    const held = l.closedAt ? `<span class="ev-s">after ${span(l.validFrom, l.closedAt)}</span>` : "";
+    body = `${mined ? '<span class="ev-m" title="mined from git">⛏</span>' : ""}${verb} <b>${esc(lessonTag(l))}</b>${e.ids.length > 1 ? ` ×${e.ids.length}` : ""} ${held}`;
+  }
+  return `<span class="ev ${e.kind}${mined ? " mined" : ""}${fresh ? " fresh" : ""}"><i>${e.day.slice(5)}</i>${body}</span>`;
+}
+
+/** Feed shows corrections first (up to 4), topped up with the latest "learned" batch; newest first. */
+function feedHtml(freshFrom: number) {
+  const corr = ttLog.filter((e) => e.kind !== "new");
+  const learn = ttLog.filter((e) => e.kind === "new");
+  const last = <T,>(a: T[], n: number) => (n > 0 ? a.slice(-n) : []);
+  const nCorr = Math.min(corr.length, learn.length ? 3 : 4);
+  const pick = [...last(corr, nCorr), ...last(learn, 4 - nCorr)];
+  const show = pick.sort((p, q) => q.seq - p.seq).slice(0, 4);
+  return show.length ? `<div class="tt-feed" aria-hidden="true">${show.map((e) => evHtml(e, e.seq > freshFrom)).join("")}</div>` : "";
+}
+
+function supersessionCallout(e: TTEv) {
+  const l = lessonOf(e.ids[e.ids.length - 1])!, n = e.by ? lessonOf(e.by) : undefined;
+  const sha = n?.commits?.[n.commits.length - 1];
+  return `<div class="co-k">⛏ mined from git · superseded</div>
+    <div class="co-t">${esc(baseName(l.file))} <span>·</span> ${esc(l.slot.startsWith("git.missed-partner:") ? `missed partner ${baseName(l.slot)}` : l.slot)}</div>
+    <div class="co-stats"><span>believed <b>${l.validFrom.slice(5, 10)}</b> → closed <b>${l.closedAt!.slice(5, 10)}</b></span><span>held <b>${span(l.validFrom, l.closedAt!)}</b></span></div>
+    ${n ? `<div class="co-w"><span class="co-wk">closed by later history</span> ${sha ? shaLink(sha) + " " : ""}${esc(clip(n.summary, 150))}</div>` : ""}`;
+}
 
 function timeTravel() {
   updateAsOfLabel();
@@ -1309,30 +1427,53 @@ WHERE l.recordedAt <= datetime($asOf)
   AND (l.closedAt IS NULL OR l.closedAt > datetime($asOf))
 RETURN l.slot AS slot, l.summary AS belief, f.path AS file, l.id AS lesson
 ORDER BY slot`;
-  const r = runInEditor(q, `🕰️ Beliefs as of ${asOf}`, `Bi-temporal <b>as-of</b> query: lessons recorded on or before <b>${asOf}</b> and not yet closed at that instant. Press ▶ or drag the slider to watch corrections replace earlier beliefs.`, ["applies"], { asOf: `${asOf}T23:59:59Z` });
+  const at = `${asOf}T23:59:59Z`;
+  const r = runInEditor(q, `🕰️ Beliefs as of ${asOf}`, `Bi-temporal <b>as-of</b> query: lessons recorded on or before <b>${asOf}</b> and not yet closed at that instant. Press ▶ or drag the slider to watch later history close earlier beliefs.`, ["applies"], { asOf: at });
   believedAt = new Set(r.rows.map((x) => String(x.lesson)));
-  // keep the camera still while the month plays: frame every lesson that ever exists, not just today's
-  if (!userMoved) focusOn(seed.lessons.map((l) => l.id).concat(seed.lessons.map((l) => l.file)));
-  // what changed since the previous instant we looked at (both sides are real as-of query results)
+  // what changed since the previous instant we looked at (a real Cypher query over both timelines)
   const day = Number(asOfInput.value);
-  const rows = new Map(r.rows.map((x) => [String(x.lesson), String(x.slot)]));
+  const freshFrom = ttSeq;
+  let evs: TTEv[] = [];
   if (!ttPrev || day < ttPrev.day) ttLog = [];
   else if (day > ttPrev.day) {
-    const added = [...rows].filter(([id]) => !ttPrev!.rows.has(id));
-    const gone = [...ttPrev.rows].filter(([id]) => !rows.has(id));
-    for (const [, slot] of gone) ttLog.unshift({ day: asOf!, kind: added.some(([, s]) => s === slot) ? "fix" : "gone", slot });
-    for (const [, slot] of added) if (!gone.some(([, s]) => s === slot)) ttLog.unshift({ day: asOf!, kind: "new", slot });
-    ttLog = ttLog.slice(0, 4);
+    evs = ttEvents(ttPrev.at, at, asOf!);
+    ttLog.push(...evs);
+    ttLog = ttLog.slice(-40);
   }
-  ttPrev = { day, rows };
-  if (ttLog.length) {
-    const label = { new: "learned", gone: "closed", fix: "corrected" };
-    explainEl.insertAdjacentHTML("beforeend", `<div class="tt-feed" aria-hidden="true">${ttLog.map((e, i) => `<span class="ev ${e.kind}${i === 0 ? " fresh" : ""}"><i>${e.day.slice(5)}</i>${label[e.kind]} <b>${esc(e.slot)}</b></span>`).join("")}</div>`);
+  ttPrev = { day, at };
+  if (ttSpot) {
+    const spot = ttSpot;
+    highlight = new Set([...spot.files, ...[...believedAt].filter((id) => spot.ids.has(id))]);
+    setHot(new Set(edges.filter((e) => e.kind === "applies" && highlight!.has(e.a.id) && highlight!.has(e.b.id))));
+    for (const e of evs) {
+      if (e.kind !== "fix") continue;
+      const l = lessonOf(e.ids[0]);
+      if (!l || l.source !== "git-mined" || !spot.ids.has(l.id)) continue;
+      const rank = l.kind === "churn" ? 1 : 2;
+      if (!spot.best || rank >= spot.best.rank) spot.best = { rank, id: l.file, html: supersessionCallout(e) };
+    }
+    const hit = evs.filter((e) => e.kind !== "new").map((e) => lessonOf(e.ids[0])?.file).filter((f): f is string => !!f);
+    if (hit.length) { pulse = new Set(hit); if (motion()) hit.forEach((f) => bursts.push({ id: f, t0: performance.now(), color: "#ffd166" })); }
+    callout = spot.best ? { id: spot.best.id, html: spot.best.html, at: 0, tone: "gold" } : { id: spot.files[0], html: "", at: Infinity };
+    if (!userMoved) focusOn(spot.files.concat([...spot.ids]), 50);
+  } else if (!userMoved) {
+    // keep the camera still while the month plays: frame every lesson that ever exists, not just today's
+    focusOn(seed.lessons.map((l) => l.id).concat(seed.lessons.map((l) => l.file)));
   }
+  explainEl.insertAdjacentHTML("beforeend", feedHtml(freshFrom));
   const countEl = $("asof-count");
   countEl.textContent = `${believedAt.size} beliefs`;
   if (believedAt.size !== lastBeliefCount) { countEl.classList.remove("bump"); void countEl.offsetWidth; countEl.classList.add("bump"); }
   lastBeliefCount = believedAt.size;
+}
+
+/** Story step: frame the files where later history closed a belief, then replay the month. */
+function replayMonth(tok: number) {
+  const files = must(`MATCH (:Lesson)-[:SUPERSEDES]->(o:Lesson)-[:APPLIES_TO]->(f:File) RETURN DISTINCT f.path AS file`).rows.map((x) => String(x.file));
+  const ids = new Set(seed.lessons.filter((l) => files.includes(l.file)).map((l) => l.id));
+  ttSpot = { files, ids, best: null };
+  pulse = new Set();
+  scrub(true, 180, () => tok === storyToken);
 }
 
 let scrubTimer: number | undefined;
@@ -1403,7 +1544,7 @@ function reviewChange() {
 
 // ------------------------------------------------------------------ story mode
 
-interface Step { title: string; text: string; ms: number; run: (token: number) => void }
+interface Step { title: string; text: string | (() => string); ms: number; run: (token: number) => void }
 
 const TRAP_QUERY = `MATCH (t:File {path: $target})-[r:CO_CHANGED_WITH]-(o:File)
 WHERE r.hidden
@@ -1455,18 +1596,130 @@ function revealTraps(tok: number) {
 
 const RECALL_QUERY = `MATCH (l:Lesson)
 SEARCH l IN (VECTOR INDEX lesson_embedding FOR vector($q, 256, FLOAT32)
-             WHERE l.closedAt IS NULL LIMIT 5)
+             WHERE l.closedAt IS NULL LIMIT 20)
 SCORE AS score
+WITH l, score WHERE score >= $min
 MATCH (l)-[:APPLIES_TO]->(f:File)
 RETURN round(score * 1000) / 1000 AS score, l.slot AS slot,
        l.summary AS lesson, f.path AS file, l.id AS id
 ORDER BY score DESC`;
-const RECALL_TEXT = "is it safe to delete WAL files to save space?";
+const RECALL_TEXT = "is it safe to delete old WAL segments to save disk space?";
+/** Same floor and lexical gate as the Rust recall (src/queries.rs MIN_SCORE / LEXICAL_GATE_BELOW). */
+const RECALL_MIN = 0.575;
+const RECALL_GATE_BELOW = 0.66;
+const RECALL_LIMIT = 5;
+
+/** A mid-score hit must share a word (or its first four letters) with the question: hashed 3-gram collisions don't. */
+function sharesTerm(qTerms: string[], l: Lesson) {
+  if (!qTerms.length) return true;
+  const terms = new Set(tokenize(`${l.summary} ${l.slot} ${l.error_type} ${l.file}`));
+  const stem = (t: string) => Array.from(t).slice(0, 4).join("");
+  const stems = new Set([...terms].filter((t) => Array.from(t).length >= 4).map(stem));
+  return qTerms.some((q) => terms.has(q) || (Array.from(q).length >= 4 && stems.has(stem(q))));
+}
 
 function recall(text: string) {
   stopScrub();
   setPreset(null);
-  return runInEditor(RECALL_QUERY, "🔎 Semantic recall (active lessons only)", `<code>$q</code> = 256-dim embedding of “${esc(text)}”, computed in your browser by the same pure embedder as the Rust CLI. Superseded lessons are filtered <b>inside</b> the vector index scan (<code>WITH [l.closedAt]</code>).`, ["applies"], { q: embed(text) });
+  const q = embed(text);
+  const qTerms = tokenize(text.trim()).filter((t) => Array.from(t).length >= 3);
+  callout = null; gapHint = null; soft = null; quietLabels = false;
+  editor.value = RECALL_QUERY;
+  params = { q, min: RECALL_MIN };
+  titleEl.textContent = "🔎 Semantic recall (active lessons only)";
+  const r = run(RECALL_QUERY, params);
+  let gated = 0;
+  if (!r.error) {
+    const keep = r.rows.filter((x) => {
+      const l = lessonOf(String(x.id));
+      const ok = Number(x.score) >= RECALL_GATE_BELOW || !l || sharesTerm(qTerms, l);
+      if (!ok) gated++;
+      return ok;
+    });
+    r.rows = keep.slice(0, RECALL_LIMIT);
+  }
+  explainEl.innerHTML = `<code>$q</code> = 256-dim embedding of “${esc(text)}”, computed in your browser by the same pure embedder as the Rust CLI. Superseded lessons are filtered <b>inside</b> the vector index scan (<code>WITH [l.closedAt]</code>). Like the CLI, hits need score ≥ ${RECALL_MIN}, and below ${RECALL_GATE_BELOW} must share a word with the question${gated ? `: <b>${gated}</b> hash-collision ${gated === 1 ? "hit" : "hits"} dropped` : ""}.`;
+  render(r);
+  if (!r.error && !r.rows.length) {
+    resultsEl.innerHTML = `<div class="empty"><div class="empty-ic" aria-hidden="true">∅</div><b>Nothing in memory about that</b><span>No active lesson is close enough to “${esc(text)}”${gated ? `: the ${gated} nearest ${gated === 1 ? "vector was a hash collision" : "vectors were hash collisions"} sharing no word with the question` : ""}. Recall stays quiet instead of guessing.</span></div>`;
+  }
+  highlightFrom(r, ["applies"]);
+  return r;
+}
+
+const MINED_KINDS_QUERY = `MATCH (l:Lesson) WHERE l.source = 'git-mined'
+RETURN l.kind AS kind, count(*) AS lessons ORDER BY lessons DESC, kind`;
+const MINED_QUERY = `MATCH (l:Lesson)-[:APPLIES_TO]->(f:File {path: $target})
+WHERE l.source = 'git-mined' AND l.kind = 'missed-partner'
+MATCH (p:File) WHERE l.slot = 'git.missed-partner:' + p.path
+RETURN l.source AS source, l.kind AS kind, p.path AS forgot,
+       l.commits AS commits, l.summary AS lesson, l.link AS evidence,
+       f.path AS file, l.id AS id`;
+const KIND_NAME: Record<string, string> = { fixup: "fix-ups", churn: "churn bursts", ticket: "ticket trails", "missed-partner": "missed partners", revert: "reverts" };
+
+/** Mined-lesson counts by kind, straight from Cypher. */
+function minedKinds() {
+  const r = run(MINED_KINDS_QUERY);
+  const rows = r.error ? [] : r.rows.map((x) => ({ kind: String(x.kind), n: Number(x.lessons) }));
+  return { rows, total: rows.reduce((a, x) => a + x.n, 0) };
+}
+function minedSentence() {
+  const { rows, total } = minedKinds();
+  return { total, list: rows.map((x) => `${x.n} ${KIND_NAME[x.kind] ?? x.kind}`).join(", ") };
+}
+/** The mined lesson that backs the hero trap, with the facts the story tells about it. */
+function heroMined() {
+  const r = run(MINED_QUERY, { target: BLAST_TARGET });
+  const row = r.error ? undefined : r.rows[0];
+  const l = row ? lessonOf(String(row.id)) : undefined;
+  if (!row || !l?.commits || l.commits.length < 2) return null;
+  const dates = l.commit_dates ?? [];
+  const ticket = /same ticket ([A-Z][A-Z0-9]*-\d+)/.exec(l.link ?? "")?.[1];
+  return { r, l, partner: String(row.forgot), first: l.commits[0], fix: l.commits[l.commits.length - 1], lag: dates.length >= 2 ? span(dates[0], dates[dates.length - 1]) : "", day: (dates[0] ?? l.validFrom).slice(5, 10), ticket };
+}
+
+/**
+ * "This memory is real": a wide shot of every lesson mined from git, then the camera
+ * closes in on the one that backs the hero trap, with its commits as links.
+ */
+function showMined(tok: number) {
+  stopScrub();
+  setPreset(null);
+  believedAt = null;
+  const h = heroMined();
+  const { rows, total } = minedKinds();
+  const r = runInEditor(MINED_QUERY, "⛏ This memory is real", `<b>${total}</b> lessons mined from Relate's own <code>git log</code> by <code>repocortex mine</code>: no LLM, every one tied to its commits. Counted live:<div class="mined-kinds">${rows.map((x) => `<span><b>${x.n}</b>${esc(KIND_NAME[x.kind] ?? x.kind)}</span>`).join("")}</div>`, ["applies"], { target: BLAST_TARGET });
+  if (r.error || !h) return;
+  const mined = seed.lessons.filter((l) => l.source === "git-mined");
+  // wide shot: every mined lesson lights up on its file
+  const wide = new Set([...mined.map((l) => l.id), ...mined.map((l) => l.file)]);
+  highlight = wide;
+  soft = new Set(mined.map((l) => l.file));
+  setHot(new Set(edges.filter((e) => e.kind === "applies" && wide.has(e.a.id) && wide.has(e.b.id))), () => 0);
+  pulse = new Set();
+  quietLabels = true;
+  focusOn(wide, 40);
+  const close = () => {
+    if (tok !== storyToken) return;
+    quietLabels = false;
+    const t = byId.get(BLAST_TARGET)!, p = byId.get(h.partner);
+    const spot = new Set([BLAST_TARGET, h.partner, h.l.id]);
+    highlight = new Set([...spot, ...mined.map((l) => l.id), ...mined.map((l) => l.file)]);
+    soft = new Set([...highlight].filter((id) => !spot.has(id)));
+    setHot(new Set(edges.filter((e) => (e.kind === "applies" && e.a.id === h.l.id) || (e.kind === "cochange" && ((e.a === t && e.b === p) || (e.b === t && e.a === p))))));
+    pulse = new Set([h.l.id, h.partner]);
+    if (motion() && p) bursts.push({ id: h.partner, t0: performance.now() + 600, color: "#ffd166" });
+    const ev = (h.l.evidence ?? "").split(" -> ");
+    callout = {
+      id: h.partner, tone: "gold", at: performance.now() + (motion() ? 700 : 0),
+      html: `<div class="co-k">⛏ mined from git · missed partner</div>
+        <div class="co-t">${esc(BLAST_TARGET.split("/").slice(-2).join("/"))} <span>⇄</span> ${esc(baseName(h.partner))}</div>
+        <div class="co-chain"><span class="row">${shaLink(h.first)}<em>${h.day}</em><span>changed mod.rs only</span></span><span class="row">${shaLink(h.fix)}<em class="lag">+${esc(h.lag)}</em><span>fixed ${esc(baseName(h.partner))}</span></span></div>
+        ${ev.length === 2 ? `<div class="co-ev">${h.ticket ? `<span class="co-wk">same ticket ${esc(h.ticket)}</span><br/>` : ""}<b>${esc(clip(ev[0], 70))}</b><br/>→ <b>${esc(clip(ev[1], 80))}</b></div>` : ""}`,
+    };
+    focusOn(spot, 60, 1.7);
+  };
+  if (motion()) window.setTimeout(close, 2400); else close();
 }
 
 let storyToken = 0;
@@ -1481,43 +1734,52 @@ const STEPS: Step[] = [
   {
     title: "relatedb/relate, as one living graph",
     text: "RepoCortex parsed every file, symbol, call and commit of <b>relatedb/relate</b> into a single 24 MB Relate file: <b>46k nodes, 159k edges</b> from 1,479 commits. What you see is its riskiest slice, running <b>inside your browser</b> on Relate WebAssembly. Every panel is a real Cypher query.",
-    ms: 8000,
+    ms: 7000,
     run: () => { setPreset(null); believedAt = null; highlight = null; setHot(null); pulse = new Set(); focusOn(null, 40); },
   },
   {
     title: "Where will the next change hurt?",
     text: "Risk = git churn × import fan-in × call fan-in × co-change × open agent warnings, computed live in WASM. Bigger circles are more dangerous files.",
-    ms: 7500,
+    ms: 6500,
     run: () => runPreset("hotspots"),
   },
   {
     title: "An agent is about to edit plan_node/mod.rs",
     text: "Before touching the code that produces every EXPLAIN/PROFILE plan, it asks for the <b>blast radius</b>: one query unions IMPORTS (2 hops), CALLS into its symbols and git co-change. That's everything that could break.",
-    ms: 8000,
+    ms: 7000,
     run: () => runPreset("blast"),
   },
   {
     title: "…but the import graph lies",
     text: "<b>plan_wire.rs</b> and <b>plan_keys.rs</b> live in another crate (relate-model) and neither is imported or called by plan_node/mod.rs, yet <b>13 commits</b> had to change both: they decode the plan it produces. Static analysis can't see this trap. An agent already got burned here, and its warning surfaces <b>before</b> the edit.",
-    ms: 11500,
+    ms: 11000,
     run: (tok) => revealTraps(tok),
+  },
+  {
+    title: "This memory is real",
+    text: () => {
+      const m = minedSentence(), h = heroMined();
+      return `<span class="gold">⛏ ${m.total} lessons</span> were mined from Relate's own git history, no LLM involved: ${m.list}.${h ? ` That trap is one of them: <b>${h.first.slice(0, 7)}</b> changed plan_node/mod.rs but not ${esc(baseName(h.partner))}; <b>${h.lag}</b> later <b>${h.fix.slice(0, 7)}</b>${h.ticket ? ` (${h.ticket})` : ""} had to fix it.` : ""}`;
+    },
+    ms: 9500,
+    run: (tok) => showMined(tok),
   },
   {
     title: "Before committing: what did I forget?",
     text: "The same check runs on a whole change set, here just plan_node/mod.rs. <b>HIDDEN</b> partners have no import or call to anything you touched, so no compiler, test or static analysis will point at them. Shift-click files to build your own change.",
-    ms: 8500,
+    ms: 7000,
     run: () => { changeSet.splice(0, changeSet.length, BLAST_TARGET); renderChips(); reviewChange(); },
   },
   {
     title: "Memory that knows when it was wrong",
-    text: "Each lesson has <b>valid time</b> and <b>transaction time</b>. Replaying the last month: watch corrections <b>close</b> old beliefs and link <code>SUPERSEDES</code>, atomically, in one transaction.",
-    ms: 10000,
-    run: (tok) => scrub(true, 210, () => tok === storyToken),
+    text: "Every lesson has <b>valid time</b> and <b>transaction time</b>. Replaying the month: when later commits contradict a lesson, it is <b>closed</b> at that commit's date and linked by <code>SUPERSEDES</code>, atomically, in one transaction. Old beliefs stay queryable as-of any day.",
+    ms: 9000,
+    run: (tok) => replayMonth(tok),
   },
   {
     title: "Ask in plain English",
     text: "Your question is embedded <b>in the browser</b> (a bit-exact TS port of the Rust embedder) and sent to <code>SEARCH … VECTOR INDEX</code>. The old advice to <i>delete WAL segments</i> was superseded, so it is filtered <b>inside the index scan</b> and can never come back.",
-    ms: 9500,
+    ms: 8500,
     run: () => {
       $<HTMLInputElement>("recall").value = RECALL_TEXT;
       const r = recall(RECALL_TEXT);
@@ -1527,7 +1789,7 @@ const STEPS: Step[] = [
   },
   {
     title: "Your turn",
-    text: "Full audit trail of what every agent believed and who corrected it, including <b>106 lessons mined from Relate's own reverts and fix-ups</b>, each linked to its commits. The same graph powers an <b>MCP server</b> and a <b>Claude Code hook</b> that warns before every edit. Backtested on Relate's last 60 commits, its learned ranker puts the file you forgot in the top 5 <b>47%</b> of the time, <b>2.16×</b> the import graph. Now edit the Cypher, click a file, or drag the slider.",
+    text: () => `Full audit trail of what every agent believed and who corrected it, including <b>${minedSentence().total} lessons mined from Relate's own reverts and fix-ups</b>, each linked to its commits. The same graph powers an <b>MCP server</b> and a <b>Claude Code hook</b> that warns before every edit. Backtested on Relate's last 60 commits, its learned ranker puts the file you forgot in the top 5 <b>47%</b> of the time, <b>2.16×</b> the import graph. Now edit the Cypher, click a file, or drag the slider.`,
     ms: 0,
     run: () => runPreset("lessons"),
   },
@@ -1539,7 +1801,7 @@ function renderStory() {
   storyEl.hidden = false;
   storyEl.innerHTML = `<div class="story-head"><span class="story-n">${storyIdx + 1} / ${STEPS.length}</span>
     <span class="story-ctl"><button data-s="prev" title="Back (←)" aria-label="Previous step"${storyIdx === 0 ? " disabled" : ""}>◀</button><button data-s="pause" title="${storyPaused ? "Resume" : "Pause"}" aria-label="${storyPaused ? "Resume story" : "Pause story"}" aria-pressed="${storyPaused}">${storyPaused ? "▶" : "❚❚"}</button><button data-s="next" title="Next (→)" aria-label="Next step"${storyIdx === STEPS.length - 1 ? " disabled" : ""}>▶▶</button><button data-s="close" title="Close (Esc)" aria-label="Close story">✕</button></span></div>
-    <h3>${s.title}</h3><p>${s.text}</p>
+    <h3>${s.title}</h3><p>${typeof s.text === "function" ? s.text() : s.text}</p>
     <div class="story-bar" aria-hidden="true">${STEPS.map((_, j) => j < storyIdx ? '<span class="done"></span>' : j > storyIdx ? "<span></span>" : `<span class="cur"><i style="animation-duration:${s.ms}ms;${storyPaused || !s.ms ? "animation-play-state:paused;" : ""}${s.ms ? "" : "width:100%;animation:none"}"></i></span>`).join("")}</div>`;
   storyEl.querySelectorAll<HTMLButtonElement>("[data-s]").forEach((b) => b.addEventListener("click", () => {
     const a = b.dataset.s;
@@ -1555,6 +1817,8 @@ function goStep(i: number, rerun = true) {
   window.clearTimeout(storyTimer);
   storyToken++;
   storyIdx = i;
+  ttSpot = null;
+  quietLabels = false;
   const s = STEPS[i];
   renderStory();
   if (rerun) s.run(storyToken);
@@ -1570,9 +1834,9 @@ function goStep(i: number, rerun = true) {
 function playStory() { hideHero(); storyPaused = false; goStep(0); }
 function stopStory() {
   const had = storyEl.contains(document.activeElement);
-  window.clearTimeout(storyTimer); storyToken++; storyIdx = -1; renderStory();
+  window.clearTimeout(storyTimer); storyToken++; storyIdx = -1; quietLabels = false; renderStory();
   if (had) $("play").focus();
-  if (lastFocus && !userMoved) fit(lastFocus.ids, lastFocus.pad); // card gone: reclaim the space
+  if (lastFocus && !userMoved) fit(lastFocus.ids, lastFocus.pad, lastFocus.kMax); // card gone: reclaim the space
 }
 
 // ------------------------------------------------------------------ opening
@@ -1644,7 +1908,7 @@ async function main() {
     loop();
     document.querySelectorAll<HTMLButtonElement>("[data-preset]").forEach((b) => b.addEventListener("click", () => runPreset(b.dataset.preset!)));
     asOfInput.addEventListener("input", () => { stopScrub(); timeTravel(); });
-    asOfPlay.addEventListener("click", () => { if (asOfPlay.classList.contains("on")) setScrubbing(false); else { hideHero(); scrub(false); } });
+    asOfPlay.addEventListener("click", () => { ttSpot = null; if (asOfPlay.classList.contains("on")) setScrubbing(false); else { hideHero(); scrub(false); } });
     resultsEl.addEventListener("mouseover", (e) => { rowHover = (e.target as HTMLElement).closest<HTMLElement>("tbody[data-node]")?.dataset.node ?? null; });
     resultsEl.addEventListener("mouseleave", () => { rowHover = null; });
     updateAsOfLabel();

@@ -158,7 +158,7 @@ cargo build --release
 ./target/release/repocortex query backtest                         # held-out accuracy on real history
 # every query prints readable tables; add --json for the raw structured result
 ./target/release/repocortex query blast-radius relate/relate-storage/src/wal.rs
-./target/release/repocortex query recall "is it safe to delete WAL files to save space?" --file relate/relate-storage/src/wal.rs
+./target/release/repocortex query recall "is it safe to delete old WAL segments to save disk space?"
 ./target/release/repocortex query history relate/relate-storage/src/vfs/bundle.rs
 ./target/release/repocortex query hotspots --limit 10
 ./target/release/repocortex query symbols "group commit fsync batch"

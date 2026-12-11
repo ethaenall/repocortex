@@ -370,7 +370,7 @@ fn demo(path: &str) -> Result<()> {
     h(3, "Before an agent edits the query-plan producer: blast radius");
     println!("{}", render::render("blast", &queries::blast_radius(&mut c, &top, 2)?));
     h(4, "Recall what other agents learned (vector search + graph proximity)");
-    println!("{}", render::render("recall", &queries::recall_lessons(&mut c, "is it safe to delete WAL files to save disk space?", None, 3)?));
+    println!("{}", render::render("recall", &queries::recall_lessons(&mut c, "is it safe to delete old WAL segments to save disk space?", None, 3)?));
     h(5, "Before committing: what did this change forget?");
     println!("{}", render::render("review", &review::review(&mut c, std::slice::from_ref(&top))?));
     h(6, "Does it actually work? Backtest on the last 60 real commits");

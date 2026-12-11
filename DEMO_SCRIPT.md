@@ -24,7 +24,7 @@ relate --database data/relate-repo.rl "MATCH (n) RETURN labels(n), count(*) ORDE
 **0:30–0:48 · Bi-temporal memory**
 
 ```bash
-./target/release/repocortex query recall "is it safe to delete WAL files to save space?" --file relate/relate-storage/src/wal.rs | head -30
+./target/release/repocortex query recall "is it safe to delete old WAL segments to save disk space?" | head -30
 ```
 
 > "An agent wants to free disk space by deleting WAL files. An earlier agent believed that was fine and was later corrected. Recall runs Relate's native filtered vector search, `WHERE l.closedAt IS NULL` inside the index scan, so the agent only gets the correction: never hand-delete WAL, compact with clone."
