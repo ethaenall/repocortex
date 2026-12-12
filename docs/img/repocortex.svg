@@ -1,0 +1,66 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="308" viewBox="0 0 1280 308" role="img" aria-labelledby="title desc">
+<title id="title">RepoCortex</title>
+<desc id="desc">Catch the files your agent missed. Many paths through Git history converge into five recommendations.</desc>
+<defs>
+  <radialGradient id="sky" cx=".72" cy=".53" r=".65"><stop stop-color="#113837"/><stop offset=".48" stop-color="#0a1e22"/><stop offset="1" stop-color="#060d12"/></radialGradient>
+  <radialGradient id="spark"><stop stop-color="#e4fff7"/><stop offset=".09" stop-color="#67ffd2"/><stop offset=".4" stop-color="#26ffbe" stop-opacity=".25"/><stop offset="1" stop-color="#26ffbe" stop-opacity="0"/></radialGradient>
+  <linearGradient id="beam"><stop stop-color="#477993" stop-opacity="0"/><stop offset=".53" stop-color="#66bacd"/><stop offset="1" stop-color="#afffe8"/></linearGradient>
+  <pattern id="grid" width="23" height="23" patternUnits="userSpaceOnUse"><circle cx="1" cy="1" r=".94" fill="#88efe2" opacity=".15"/></pattern>
+</defs>
+<rect width="1280" height="308" rx="22" fill="url(#sky)"/>
+<rect x="560" width="720" height="308" fill="url(#grid)"/>
+<g fill="none" stroke="url(#beam)" stroke-width="1.25">
+<path opacity="0.36" d="M553 -76 C755 -76 811 211 934 154"/>
+<path opacity="0.44" d="M562 -64 C755 -64 811 208 934 154"/>
+<path opacity="0.52" d="M570 -52 C755 -52 811 205 934 154"/>
+<path opacity="0.60" d="M576 -40 C755 -40 811 202 934 154"/>
+<path opacity="0.68" d="M580 -28 C755 -28 811 199 934 154"/>
+<path opacity="0.76" d="M580 -16 C755 -16 811 196 934 154"/>
+<path opacity="0.84" d="M578 -4 C755 -4 811 193 934 154"/>
+<path opacity="0.36" d="M573 8 C755 8 811 190 934 154"/>
+<path opacity="0.44" d="M565 20 C755 20 811 187 934 154"/>
+<path opacity="0.52" d="M556 32 C755 32 811 184 934 154"/>
+<path opacity="0.60" d="M548 44 C755 44 811 181 934 154"/>
+<path opacity="0.68" d="M539 56 C755 56 811 178 934 154"/>
+<path opacity="0.76" d="M532 68 C755 68 811 175 934 154"/>
+<path opacity="0.84" d="M527 80 C755 80 811 172 934 154"/>
+<path opacity="0.36" d="M526 92 C755 92 811 169 934 154"/>
+<path opacity="0.44" d="M527 104 C755 104 811 166 934 154"/>
+<path opacity="0.52" d="M531 116 C755 116 811 163 934 154"/>
+<path opacity="0.60" d="M537 128 C755 128 811 160 934 154"/>
+<path opacity="0.68" d="M546 140 C755 140 811 157 934 154"/>
+<path opacity="0.76" d="M554 152 C755 152 811 154 934 154"/>
+<path opacity="0.84" d="M563 164 C755 164 811 151 934 154"/>
+<path opacity="0.36" d="M571 176 C755 176 811 148 934 154"/>
+<path opacity="0.44" d="M577 188 C755 188 811 145 934 154"/>
+<path opacity="0.52" d="M580 200 C755 200 811 142 934 154"/>
+<path opacity="0.60" d="M580 212 C755 212 811 139 934 154"/>
+<path opacity="0.68" d="M577 224 C755 224 811 136 934 154"/>
+<path opacity="0.76" d="M572 236 C755 236 811 133 934 154"/>
+<path opacity="0.84" d="M564 248 C755 248 811 130 934 154"/>
+<path opacity="0.36" d="M555 260 C755 260 811 127 934 154"/>
+<path opacity="0.44" d="M547 272 C755 272 811 124 934 154"/>
+<path opacity="0.52" d="M538 284 C755 284 811 121 934 154"/>
+<path opacity="0.60" d="M531 296 C755 296 811 118 934 154"/>
+<path opacity="0.68" d="M527 308 C755 308 811 115 934 154"/>
+<path opacity="0.76" d="M526 320 C755 320 811 112 934 154"/>
+<path opacity="0.84" d="M527 332 C755 332 811 109 934 154"/>
+<path opacity="0.36" d="M532 344 C755 344 811 106 934 154"/>
+<path opacity="0.44" d="M538 356 C755 356 811 103 934 154"/>
+<path opacity="0.52" d="M547 368 C755 368 811 100 934 154"/>
+<path opacity="0.60" d="M555 380 C755 380 811 97 934 154"/>
+</g>
+<path fill="none" stroke="#72ffcf" stroke-width="2.5" d="M934 154 C1044 154 1020 44 1138 44"/><circle cx="1138" cy="44" r="12" fill="#0a1e22" stroke="#72ffcf"/><circle cx="1138" cy="44" r="5" fill="#72ffcf"/>
+<path fill="none" stroke="#ffc183" stroke-width="2.5" d="M934 154 C1044 154 1020 99 1191 99"/><circle cx="1191" cy="99" r="12" fill="#0a1e22" stroke="#ffc183"/><circle cx="1191" cy="99" r="5" fill="#ffc183"/>
+<path fill="none" stroke="#72ffcf" stroke-width="2.5" d="M934 154 C1044 154 1020 154 1219 154"/><circle cx="1219" cy="154" r="12" fill="#0a1e22" stroke="#72ffcf"/><circle cx="1219" cy="154" r="5" fill="#72ffcf"/>
+<path fill="none" stroke="#72ffcf" stroke-width="2.5" d="M934 154 C1044 154 1020 209 1191 209"/><circle cx="1191" cy="209" r="12" fill="#0a1e22" stroke="#72ffcf"/><circle cx="1191" cy="209" r="5" fill="#72ffcf"/>
+<path fill="none" stroke="#72ffcf" stroke-width="2.5" d="M934 154 C1044 154 1020 264 1138 264"/><circle cx="1138" cy="264" r="12" fill="#0a1e22" stroke="#72ffcf"/><circle cx="1138" cy="264" r="5" fill="#72ffcf"/>
+<circle cx="934" cy="154" r="75" fill="url(#spark)"/>
+<circle cx="934" cy="154" r="21" fill="none" stroke="#a1ffe4" opacity=".8"/>
+<circle cx="934" cy="154" r="7" fill="white"/>
+<g transform="translate(66 88) scale(1.94)" fill="none" stroke="#68f5cb" stroke-width="3.2" stroke-linecap="round"><path d="M18 2 32 10v7M32 24v2l-14 8-6-3.5M5 26l-1-1V10l6-3.5M18 10l7 4v8l-7 4-7-4v-8Z"/><path d="m18 10 0-8m7 20 7 4m-21-4-7 4"/></g>
+<g font-family="Inter,Arial,Helvetica,sans-serif">
+<text x="154" y="153" font-size="86" font-weight="700" letter-spacing="-4" fill="#f7fcff">RepoCortex</text>
+<text x="68" y="216" font-size="37" font-weight="500" letter-spacing="-1" fill="#c7dddf">Catch the files your agent missed.</text>
+</g>
+</svg>
