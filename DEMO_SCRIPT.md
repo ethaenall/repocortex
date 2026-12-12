@@ -2,7 +2,7 @@
 
 [Watch the 110-second walkthrough](docs/RepoCortex-demo.mp4) · [Captions](docs/RepoCortex-demo.vtt) · [Reproduce the experiment](docs/AGENT.md)
 
-Start with `cd web && npm ci && npm run dev`. Open the printed address in a fresh browser profile.
+Start with `cd web && npm ci && npm run dev`. Open the printed address in a fresh browser profile and choose **Open workspace** to follow the recorded walkthrough.
 
 | Time | Action | What to look for |
 |---|---|---|

@@ -1,45 +1,75 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-type="software">
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>RepoCortex · Change review</title>
+    <title>RepoCortex · Git-aware code review for coding agents</title>
     <meta
       name="description"
       content="Catch missing files before an agent edits. Inspect the Git evidence, run suggested tests and pass corrected lessons to the next review."
     />
-    <meta name="theme-color" content="#0b0e12" />
+    <meta name="theme-color" content="#060a0b" />
+    <meta name="page-type" content="software" />
+    <meta name="site-kind" content="software" />
+    <meta
+      property="og:title"
+      content="RepoCortex · Catch the files your agent missed"
+    />
+    <meta
+      property="og:description"
+      content="Replay a real pull request and see how Git history revealed two missing files."
+    />
+    <meta property="og:type" content="website" />
+    <link rel="canonical" href="https://ethaenall.github.io/repocortex/" />
+    <meta property="og:url" content="https://ethaenall.github.io/repocortex/" />
+    <meta property="og:image" content="https://ethaenall.github.io/repocortex/share.jpg" />
+    <meta property="og:image:width" content="1440" />
+    <meta property="og:image:height" content="900" />
+    <meta property="og:image:alt" content="RepoCortex connects a query plan to its key table and decoder through Git history." />
+    <meta name="twitter:card" content="summary_large_image" />
+    <style>
+      html {
+        background: #060a0b;
+        color: #fff;
+      }
+    </style>
     <link rel="icon" href="./mark.svg" />
   </head>
   <body>
-    <a class="skip" href="#main">Skip to review</a>
-    <header>
-      <a class="brand" href="./"
-        ><img src="./mark.svg" alt="" width="33" height="33" />RepoCortex</a
-      >
-      <button disabled id="repo" class="repo" data-act="repo">relatedb / relate</button>
-      <nav aria-label="Workspace">
-        <a href="#review" id="reviewLink">Change review</a>
-        <a href="#witness" id="labLink">Test lab</a>
-        <a href="#replay" id="replayLink">Commit replay</a>
-        <a href="#validation" id="validationLink">Validation</a>
-        <a href="./explorer.html" id="exploreLink">Graph explorer</a>
-      </nav>
-      <button disabled class="guide" data-act="guide" id="guide">Guided demo</button>
-    </header>
-    <main id="main" tabindex="-1">
-      <div class="load" role="status">
-        <img src="./mark.svg" width="52" height="52" alt="" />Opening the Relate
-        graph…
-      </div>
-    </main>
-    <footer>
-      <span id="engine" role="status">Starting WebAssembly…</span
-      ><span id="counts"></span
-      ><button data-act="about" id="about">How it works</button>
-    </footer>
-    <dialog id="dialog" aria-labelledby="dialogTitle"></dialog>
-    <div id="notice" role="status"></div>
-    <script type="module" src="/src/workspace.ts"></script>
+    <template id="workspace">
+      <a class="skip" href="#main">Skip to review</a>
+      <header>
+        <a class="brand" href="./"
+          ><img src="./mark.svg" alt="" width="33" height="33" />RepoCortex</a
+        >
+        <button disabled id="repo" class="repo" data-act="repo">
+          relatedb / relate
+        </button>
+        <nav aria-label="Workspace">
+          <a href="#review" id="reviewLink">Change review</a>
+          <a href="#witness" id="labLink">Test lab</a>
+          <a href="#replay" id="replayLink">Commit replay</a>
+          <a href="#validation" id="validationLink">Validation</a>
+          <a href="./explorer.html" id="exploreLink">Graph explorer</a>
+        </nav>
+        <button disabled class="guide" data-act="guide" id="guide">
+          Guided demo
+        </button>
+      </header>
+      <main id="main" tabindex="-1">
+        <div class="load" role="status">
+          <img src="./mark.svg" width="52" height="52" alt="" />Opening the
+          Relate graph…
+        </div>
+      </main>
+      <footer>
+        <span id="engine" role="status">Starting WebAssembly…</span
+        ><span id="counts"></span
+        ><button data-act="about" id="about">How it works</button>
+      </footer>
+      <dialog id="dialog" aria-labelledby="dialogTitle"></dialog>
+      <div id="notice" role="status"></div>
+    </template>
+    <script type="module" src="/src/entry.ts"></script>
   </body>
 </html>

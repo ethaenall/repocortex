@@ -6,7 +6,7 @@
 
 In Relate, query plans cross a boundary between the producer, a table of legal keys and a decoder. No import or call connects the producer directly to those two files. A developer who follows code references alone can miss both.
 
-Open **Replay agent test**. We took [a real PROFILE change](https://github.com/relatedb/relate/commit/9edd933296467f554d6493b40bdba965b79fa4e9) and withheld two edits. The incomplete patch failed to compile. Adding the key table fixed compilation, then the decoder rejected the new value at runtime.
+Choose **Open workspace** and then **Replay agent test**. We took [a real PROFILE change](https://github.com/relatedb/relate/commit/9edd933296467f554d6493b40bdba965b79fa4e9) and withheld two edits. The incomplete patch failed to compile. Adding the key table fixed compilation, then the decoder rejected the new value at runtime.
 
 Before applying the patch we built a graph on its parent. The first two hidden partners for `plan_node/mod.rs` were the two files we withheld. We restored their original edits from Git. Our decoder check and Relate’s upstream integration test passed.
 

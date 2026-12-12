@@ -11,7 +11,7 @@ for (const width of [320, 390, 1440]) {
         throw e;
       });
       await page.setViewportSize({ width, height: 860 });
-      await page.goto("./");
+      await page.goto("./#review");
       await expect(page.locator("#maptitle")).toHaveText("Impact map");
       await page.click(".agentReplay");
       await expect(page.locator(".trialEvidence")).toContainText(
@@ -200,7 +200,7 @@ test("prior measured checks are linked from Tests and the edit hook", async ({
       },
     ],
   };
-  await page.goto("./");
+  await page.goto("./#review");
   await expect(page.locator("#agentButton")).toBeVisible();
   await page.click("#repo");
   await page.setInputFiles("#upload", {

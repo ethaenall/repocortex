@@ -2,7 +2,9 @@
 
 ## Follow one agent edit
 
-The root opens Change review. **Agent inspector** reads a one-file review from the current graph. **PreToolUse** displays the shared Rust renderer’s text or JSON. **MCP** shows the structured review and the full tool result with an example request ID. **Recall** runs an active-only Relate vector scan. Select an earlier lesson to query the timestamp interval on that same graph. [Follow the native round trip](AGENT.md).
+The root opens a five-chapter presentation. Its graph illustrates the three files in the recorded replay. Choose **Open workspace** or open `#review` directly to load the interactive change review and its WebAssembly modules.
+
+In Change review, **Agent inspector** reads a one-file review from the current graph. **PreToolUse** displays the shared Rust renderer’s text or JSON. **MCP** shows the structured review and the full tool result with an example request ID. **Recall** runs an active-only Relate vector scan. Select an earlier lesson to query the timestamp interval on that same graph. [Follow the native round trip](AGENT.md).
 
 **Replay agent test** shows a recorded two-file omission from PR #1400. The current graph checks both suggestions against the shipped commit. The capture uses the parent graph, so joint commit counts differ from the newer impact map. The browser never executes Cargo or writes to a native store on its own.
 

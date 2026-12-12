@@ -10,3 +10,7 @@ web/playwright-report/
 /RepoCortex.pyz
 
 /.repocortex/
+
+# Local film production and submission drafts (keep public assets in docs/img)
+/film/
+/docs/hackathon/

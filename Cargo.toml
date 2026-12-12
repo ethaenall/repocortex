@@ -5,6 +5,8 @@ edition = "2021"
 rust-version = "1.99"
 description = "Codebase topology + bi-temporal multi-agent memory, embedded in a single Relate .rl file"
 license = "Apache-2.0"
+repository = "https://github.com/ethaenall/repocortex"
+homepage = "https://ethaenall.github.io/repocortex/"
 
 [lib]
 name = "repocortex"
