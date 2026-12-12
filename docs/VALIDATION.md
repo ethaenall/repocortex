@@ -1,5 +1,7 @@
 # Can RepoCortex find a missing file on an unfamiliar project?
 
+[Compare one-shot Qwen file picks and inspect the inputs](PICKS.md). Open **Validation → Compare Qwen** for the recorded model calls. The ranking benchmarks below use the Rust engine directly.
+
 Open **Validation**. Pick a project or filter to files gained or lost by fitting a model to this project's history. Open any graph and change the input. **Verify all 477 trials** runs both Rust ranking methods on the held-out graphs. Switch to **Development** to rerun another 505. Verification checks the hidden path’s exact rank when found and its absence from the top five otherwise. The native evaluator supplies Git and import ranks.
 
 ![Top-five recall and a live ranking in the validation workspace](img/validation.png)

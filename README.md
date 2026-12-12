@@ -6,6 +6,8 @@ RepoCortex reads the code and Git history of a repository into one embedded [Rel
 
 [Watch the 110-second walkthrough](docs/RepoCortex-demo.mp4) · [Reproduce the agent replay](docs/AGENT.md) · [Inspect the native trace](web/src/agent-trace.json) · [Check the evaluation](docs/VALIDATION.md)
 
+**One guess per commit.** We asked Qwen 3.5 9B to find a hidden file in 120 historical changes. With the full path list it got 26 right. With five RepoCortex suggestions it got **43 right using 91.9% fewer input tokens**. Git’s five suggestions tied on this sample. Across all 477 file trials, Qwen chose correctly **147 times with RepoCortex versus 119 with Git**, given five paths each. On 30 controlled omissions that broke tests, Qwen found 9 with the full list, 11 with Git and 16 with RepoCortex. [Inspect the prompts, failures and equal-budget comparison](docs/PICKS.md) or open **Validation → Compare Qwen**.
+
 ![RepoCortex finds five partners of plan_node/mod.rs that have no import or call link.](docs/img/impact-map.png)
 
 ## Did the advice change an outcome?

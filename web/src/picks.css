@@ -1,0 +1,334 @@
+.compare-picks {
+  margin-top: 16px;
+  color: var(--mint);
+  font-size: 13px;
+  text-align: left;
+}
+.pickstudy .study > .plain {
+  font-size: 13px;
+  margin-bottom: 16px;
+}
+.pickstudy .study > .plain svg {
+  transform: rotate(180deg);
+}
+.pickstudy .cohorts a {
+  border-radius: 7px;
+  padding: 9px 12px;
+  border: 1px solid var(--line);
+  color: var(--soft);
+  font-size: 13px;
+}
+.pickstudy .cohorts [aria-current] {
+  color: var(--mint);
+  background: #102927;
+  border-color: #46947e;
+}
+.pickstudy .experiment {
+  position: sticky;
+  top: 24px;
+}
+.pickstudy .commitline {
+  margin-top: 14px;
+}
+.paired {
+  border-block: 1px solid var(--line);
+  margin: 22px 0;
+  padding: 16px 0 18px;
+}
+.paired > div:not(.saving) {
+  display: grid;
+  grid-template-columns: 29% 29% 37%;
+  gap: 2.5%;
+  align-items: baseline;
+}
+.paired > div:first-child {
+  font-size: 13px;
+  color: var(--soft);
+}
+.paired > div:first-child:before,
+.paired .pick-meter:before {
+  content: "";
+}
+.paired .arm {
+  margin: 12px 0 5px;
+  line-height: 1.1;
+}
+.paired .arm span {
+  font-size: clamp(22px, 2.55vw, 36px);
+  font-weight: 540;
+  letter-spacing: -0.04em;
+}
+.paired .arm small {
+  font-size: 14px;
+  color: var(--soft);
+  letter-spacing: 0;
+}
+.paired .arm b,
+.pick-row b {
+  font-weight: 540;
+}
+.paired .pick-full {
+  color: #afc6eb;
+}
+.paired .pick-short,
+.saving b {
+  color: var(--mint);
+}
+.paired .pick-meter span {
+  background: var(--line);
+  border-radius: 2px;
+}
+.paired .pick-meter i {
+  display: block;
+  background: currentColor;
+  height: 6px;
+  border-radius: 2px;
+}
+.paired .saving,
+.pick-breakdown {
+  display: flex;
+  gap: 8px 15px;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  align-items: baseline;
+  font-size: 13px;
+  color: var(--soft);
+}
+.paired .saving {
+  margin-top: 18px;
+}
+.paired .saving b {
+  font-size: 15px;
+}
+.pick-breakdown h2 {
+  font-size: 17px;
+  color: var(--text);
+  margin-bottom: 9px;
+}
+.pick-row {
+  display: grid;
+  grid-template-columns: 60px 1fr 100px;
+  align-items: center;
+  font-size: 13px;
+  margin: 8px 0;
+}
+.pick-row span {
+  text-align: right;
+  font: 12px var(--mono);
+  color: var(--soft);
+}
+.pick-row > div,
+.pick-filter {
+  display: flex;
+  gap: 3px;
+}
+.pick-row button,
+.pick-filter i {
+  display: block;
+  border-radius: 2px;
+}
+.pick-row button {
+  min-height: 22px;
+  padding: 0;
+  min-width: 0;
+  border: 0;
+  flex: 1;
+}
+.pick-row button:hover,
+.pick-row button.selected {
+  outline: 2px solid white;
+  outline-offset: 1px;
+}
+.pickstudy .up {
+  background: var(--mint);
+}
+.pickstudy .down {
+  background: var(--orange);
+}
+.pickstudy .same {
+  background: #7da9e8;
+}
+.pickstudy .miss {
+  background: #536377;
+}
+.pick-filter {
+  margin: 16px 0;
+  flex-wrap: wrap;
+}
+.pick-filter button {
+  font-size: 12px;
+  padding: 0 7px;
+  color: var(--soft);
+  gap: 5px;
+  min-height: 34px;
+}
+.pick-filter i {
+  width: 8px;
+  height: 8px;
+}
+.pick-filter [aria-pressed="true"],
+.pick-filter button:enabled:hover {
+  color: var(--text);
+  background: #1e2b37;
+}
+.pick-filter button:disabled {
+  opacity: 0.65;
+}
+.pickstudy .experiment h2 {
+  font: 500 clamp(16px, 1.45vw, 22px)/1.4 var(--mono);
+  overflow-wrap: anywhere;
+  margin: 8px 0 16px;
+}
+.pickstudy .pick-answer {
+  border-top: 1px solid var(--line);
+  padding: 15px 0;
+}
+.pickstudy .pick-answer summary {
+  cursor: pointer;
+  font-size: 13px;
+  color: var(--soft);
+}
+.pickstudy .pick-answer code {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  margin-top: 9px;
+  font: 13px/1.5 var(--mono);
+  overflow-wrap: anywhere;
+  color: var(--text);
+}
+.pickstudy .pick-answer svg {
+  color: var(--orange);
+}
+.pickstudy .pick-answer .correct svg {
+  color: var(--mint);
+}
+.pickstudy .pick-answer pre {
+  max-height: 195px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  overflow: auto;
+  font: 12px/1.6 var(--mono);
+  color: var(--soft);
+  background: var(--bg);
+  padding: 12px;
+}
+.pair-caption {
+  font-size: 13px;
+  color: var(--soft);
+  border-top: 1px solid var(--line);
+  padding-top: 14px;
+}
+.pair-caption b {
+  color: var(--text);
+}
+@media (max-width: 960px) {
+  .pickstudy .experiment {
+    position: static;
+    margin: 20px 0;
+  }
+  .pick-filter button,
+  .pickstudy .run button,
+  .pickstudy .cohorts a {
+    min-height: 42px;
+  }
+}
+@media (max-width: 515px) {
+  .pickstudy .cohorts a,
+  .paired > div:first-child,
+  .paired .arm b,
+  .pickstudy .pick-answer summary {
+    font-size: 12px;
+  }
+  .paired .arm small {
+    font-size: 10px;
+  }
+  .pick-row {
+    grid-template-columns: 44px 1fr 92px;
+  }
+  .pick-row > div {
+    gap: 2px;
+  }
+  .pickstudy .run {
+    flex-wrap: wrap;
+  }
+  .pickstudy .run a {
+    font-size: 12px;
+  }
+  .pickstudy .run a svg {
+    display: none;
+  }
+}
+
+.pickstudy .study details code {
+  overflow-wrap: anywhere;
+}
+.pickstudy h2 {
+  text-wrap: balance;
+}
+.pickstudy .experiment h2 {
+  word-break: break-all;
+  text-wrap: wrap;
+}
+@media (max-width: 515px) {
+  .pick-row > div {
+    gap: 1px;
+  }
+  .pick-row button {
+    border-radius: 1px;
+  }
+}
+.compare-controls {
+  display: flex;
+  gap: 4px;
+  align-items: center;
+  font-size: 12px;
+  color: var(--soft);
+  margin-top: 12px;
+}
+.compare-controls span {
+  margin-right: 5px;
+}
+.compare-controls a {
+  border-radius: 6px;
+  padding: 8px 10px;
+}
+.compare-controls [aria-current],
+.compare-controls a:hover {
+  background: #26313d;
+  color: var(--text);
+}
+.paired .pick-history {
+  color: #afc6eb;
+}
+.pickstudy .paired {
+  margin: 10px 0 18px;
+}
+@media (max-width: 370px) {
+  .compare-controls a {
+    padding: 9px 6px;
+  }
+}
+.pickstudy.many .pick-row > div {
+  display: grid;
+  grid-template-columns: repeat(35, minmax(0, 1fr));
+  gap: 2px;
+}
+.pickstudy.many .pick-row button {
+  min-height: 10px;
+}
+.pickstudy .cohorts {
+  flex-wrap: wrap;
+}
+@media (max-width: 450px) {
+  .pickstudy .cohorts {
+    gap: 4px;
+  }
+  .pickstudy .cohorts a {
+    font-size: 11px;
+    padding-inline: 6px;
+  }
+  .pickstudy.many .pick-row > div {
+    grid-template-columns: repeat(20, minmax(0, 1fr));
+  }
+}

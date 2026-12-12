@@ -15,6 +15,10 @@ jobs:
         run: cd web && npm run test:embed && npm run test:ranker
       - name: Replay failing changes on their parent graphs
         run: cd web && node scripts/omissions.mjs
+      - name: Replay file budgets and verify recorded model comparisons
+        run: |
+          node web/scripts/bench-budget.mjs
+          node --experimental-strip-types web/scripts/bench-picks.mjs verify
       - name: Verify browser and native agent round trip
         run: |
           cd web

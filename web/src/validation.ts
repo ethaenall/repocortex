@@ -2,6 +2,7 @@ import { Engine, type Seed } from "./engine";
 import { Ranker } from "./wasm/ranker.js";
 import { esc, icon, rank } from "./ui";
 import "./validation.css";
+import { showPicks } from "./picks";
 
 const projects = [
   ["serde-rs/json", "Rust"],
@@ -30,7 +31,7 @@ interface Parent {
   nodes: number;
   edges: number;
 }
-interface Case {
+export interface Case {
   index: number;
   project: number;
   parent: Parent;
@@ -114,7 +115,17 @@ export async function validate(main: HTMLElement) {
     return;
   }
   if (main.className !== "validation") return;
-  const id = new URLSearchParams(location.hash.slice(1)).get("id");
+  const params = new URLSearchParams(location.hash.slice(1));
+  if (params.has("picks")) {
+    showPicks(
+      main,
+      rows,
+      projects.map(([name]) => name),
+      params,
+    );
+    return;
+  }
+  const id = params.get("id");
   let active =
     (id === null ? null : rows[Number(id)]) ??
     rows.find((r) => r.project === 4)!;
@@ -159,6 +170,7 @@ export async function validate(main: HTMLElement) {
     history.replaceState(null, "", "#validation&id=" + index);
     main.innerHTML = `<div class="lab">
   <section class="study"><div class="cohorts"><button data-cohort="test" aria-pressed="${test}">Held out · 477</button><button data-cohort="dev" aria-pressed="${!test}">Development · 505</button></div>
+  <a class="compare-picks" href="#validation&picks">Compare Qwen with and without RepoCortex ${icon("ArrowRight", 15)}</a>
   <h1>Can it find the missing file?</h1>
   <p>${test ? "Four unseen projects. We rebuilt the parent graph and learned from earlier commits before each prediction." : "We used these projects to develop the ranking method. Check Held out for the independent results."}</p>
   <div class="results"><div class="headline"><strong>${pct(pool)}</strong><span>${hits} of ${pool.length} found</span></div>
